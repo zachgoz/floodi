@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const {
   CAROLINA_BEACH_BASIN_SPEC,
   MULTI_REGION_BASIN_SPECS,
+  applyHydraulicRetention,
   directionalWindStress,
   fitBasinHarmonics,
   smoothSubtidalSeries,
@@ -280,7 +281,7 @@ test('rolling-origin backtest proves Basin Physics (N/NE Wind + River Head + M4)
         localAxialWindWeightFt: 0,
         riverHeadCouplingWeight: 0,
         rainfallRunoffWeightFtPerInch6h: 0,
-        harmonics: { lookbackHours: 48, includeM4: false, maxClampFt: 1.5 },
+        harmonics: { ...CAROLINA_BEACH_BASIN_SPEC.harmonics, includeM4: false },
       },
       issuedAt: originT,
       recentResidual: pastResidual,
@@ -390,9 +391,16 @@ test('synthesizeOperationalForecast applies surge-driven shallow-water wave cele
     tide.push({ t, v: 3.0 + 2.0 * Math.cos(angle) });
   }
 
-  // 1. High-surge scenario (+1.0 ft subtidal ocean surge) with Carolina Beach shallow lagoon spec (18 min/ft advance)
+  // Carolina Beach empirical calibration (Nov 13-27, 2026) sets phase advance to 0 (observed crests +8.2m calm / +8.5m storm vs +60m astro tide)
+  assert.equal(CAROLINA_BEACH_BASIN_SPEC.shallowWaterPhaseAdvanceMinPerFt, 0);
+
+  // 1. High-surge scenario (+1.0 ft subtidal ocean surge) with explicit 18 min/ft shallow-water phase-advance spec
+  const phaseCoupledSpec = {
+    ...CAROLINA_BEACH_BASIN_SPEC,
+    shallowWaterPhaseAdvanceMinPerFt: 18.0,
+  };
   const surgeForecast = synthesizeOperationalForecast({
-    spec: CAROLINA_BEACH_BASIN_SPEC,
+    spec: phaseCoupledSpec,
     issuedAt: origin,
     recentResidual: past,
     tide,
@@ -404,7 +412,7 @@ test('synthesizeOperationalForecast applies surge-driven shallow-water wave cele
 
   // 2. Zero-surge scenario (0.0 ft ocean surge) with same spec
   const zeroSurgeForecast = synthesizeOperationalForecast({
-    spec: CAROLINA_BEACH_BASIN_SPEC,
+    spec: phaseCoupledSpec,
     issuedAt: origin,
     recentResidual: past.map(p => ({ ...p, v: 0.0 })),
     tide,
@@ -547,6 +555,151 @@ test('TimesFM-3 Gaussian divergence taper eliminates vertical step cliffs during
   assert.ok(
     Math.abs(peakPt.drivers.oceanSurgeFt - purePeakPt.drivers.oceanSurgeFt) < 0.05,
     `Expected Gaussian taper to converge to pure NOAA ETSS at peak surge (${purePeakPt.drivers.oceanSurgeFt}), got ${peakPt.drivers.oceanSurgeFt}`
+  );
+});
+
+test('applyHydraulicRetention handles degenerate inputs and models faster inlet fill (2h) than lagoon drain (6h)', () => {
+  // Boundary & degenerate inputs
+  assert.deepEqual(applyHydraulicRetention([], 2, 6), []);
+  assert.deepEqual(applyHydraulicRetention([{ tMs: NaN, v: 1 }, { tMs: 0, v: Infinity }], 2, 6), []);
+  assert.deepEqual(applyHydraulicRetention([{ tMs: 1000, v: 1.5 }], 2, 6), [{ tMs: 1000, v: 1.5 }]);
+  assert.deepEqual(
+    applyHydraulicRetention([{ tMs: 0, v: 0 }, { tMs: 3600_000, v: 2.0 }], 0, -5),
+    [{ tMs: 0, v: 0 }, { tMs: 3600_000, v: 2.0 }]
+  );
+
+  // Step up from 0 -> 2.0 ft over 2h (fill tau = 2h): 2.0 * (1 - exp(-1)) = 1.2642 ft
+  const baseMs = Date.parse('2026-11-25T00:00:00Z');
+  const riseStep = [
+    { tMs: baseMs, v: 0.0 },
+    { tMs: baseMs + 2 * 3600_000, v: 2.0 },
+  ];
+  const riseOut = applyHydraulicRetention(riseStep, 2.0, 6.0);
+  const expectedRise = 2.0 * (1 - Math.exp(-1));
+  assert.ok(
+    Math.abs(riseOut[1].v - expectedRise) < 1e-6,
+    `Expected 2h fill step to reach ${expectedRise.toFixed(4)} ft, got ${riseOut[1].v.toFixed(4)}`
+  );
+
+  // Step down from 2.0 -> 0.0 ft over 2h (drain tau = 6h): 2.0 * exp(-2/6) = 1.4331 ft (retains >70% of lagoon surge!)
+  const fallStep = [
+    { tMs: baseMs, v: 2.0 },
+    { tMs: baseMs + 2 * 3600_000, v: 0.0 },
+  ];
+  const fallOut = applyHydraulicRetention(fallStep, 2.0, 6.0);
+  const expectedFall = 2.0 * Math.exp(-2 / 6);
+  assert.ok(
+    Math.abs(fallOut[1].v - expectedFall) < 1e-6,
+    `Expected 2h drain step to retain ${expectedFall.toFixed(4)} ft, got ${fallOut[1].v.toFixed(4)}`
+  );
+  assert.ok(fallOut[1].v > riseOut[1].v, 'Back-barrier drainage must be slower than inflow');
+});
+
+test('asymmetric negative harmonic damping preserves perched low tides, prevents high-tide storm chop, and holds t=0 continuity', () => {
+  const origin = new Date('2026-11-25T12:00:00Z');
+  // 48h history with strong ±0.46 ft M2 residual wave (simulating perched low tide / phase-coupled harmonic)
+  // At h=0 (originMs), cos(0) = +1 -> harmonic is -0.46 ft (high-tide trough)
+  const recentResidual = [];
+  for (let i = 0; i <= 96; i++) {
+    const tMs = origin.getTime() - (96 - i) * 30 * 60_000;
+    const h = (tMs - origin.getTime()) / 3600_000;
+    const v = 0.60 - 0.46 * Math.cos((2 * Math.PI * h) / 12.4206);
+    recentResidual.push({ t: new Date(tMs), v });
+  }
+  const anchorObs = recentResidual[recentResidual.length - 1].v;
+
+  // 24h future tide & +2.0 ft storm surge (high tide at h=0,12.42h; low tide at h=6.21h,18.63h)
+  const tide = [];
+  const oceanEtss = [];
+  for (let s = 0; s <= 48; s++) {
+    const t = new Date(origin.getTime() + s * 30 * 60_000);
+    const h = s * 0.5;
+    tide.push({ t, v: 3.0 + 2.4 * Math.cos((2 * Math.PI * h) / 12.4206) });
+    oceanEtss.push({ t, v: 2.0 });
+  }
+
+  const pts = synthesizeOperationalForecast({
+    spec: CAROLINA_BEACH_BASIN_SPEC,
+    issuedAt: origin,
+    recentResidual,
+    tide,
+    oceanEtss,
+  });
+
+  // 1. Strict t=0 anchor continuity even when origin sits inside the negative harmonic trough
+  assert.ok(
+    Math.abs(pts[0].residualFt - anchorObs) < 0.005,
+    `Expected strict t=0 continuity (${anchorObs.toFixed(3)}), got ${pts[0].residualFt}`
+  );
+
+  // 2. High tide at +12.5h (index 25): negative estuarine harmonic must be damped and bounded >= -0.18 ft (never -0.46 ft!)
+  const highTidePt = pts[25];
+  assert.ok(
+    highTidePt.drivers.estuarineHarmonicFt >= -0.18,
+    `High-tide harmonic must stay >= -0.18 ft during storm surge, got ${highTidePt.drivers.estuarineHarmonicFt}`
+  );
+
+  // 3. Low tide at +6.0h (index 12): positive perched low-tide harmonic must be preserved (> +0.35 ft)
+  const lowTidePt = pts[12];
+  assert.ok(
+    lowTidePt.drivers.estuarineHarmonicFt > 0.35,
+    `Perched low-tide harmonic must remain preserved (> +0.35 ft), got ${lowTidePt.drivers.estuarineHarmonicFt}`
+  );
+});
+
+test('origin-bias ocean target prevents storm-ramp drag-down and preserves Regime A -> B continuity at 102h', () => {
+  const origin = new Date('2026-11-25T00:00:00Z');
+  // 48h calm baseline (+0.15 ft) stepping up right at origin to +0.85 ft as storm arrives
+  const recentResidual = [];
+  for (let i = 0; i <= 96; i++) {
+    const tMs = origin.getTime() - (96 - i) * 30 * 60_000;
+    const v = i >= 92 ? 0.85 : 0.15;
+    recentResidual.push({ t: new Date(tMs), v });
+  }
+
+  // Ocean ETSS already elevated at +0.85 ft at origin, ramping to +2.0 ft at +24h and holding through +102h
+  const oceanEtss = [];
+  for (let h = -6; h <= 102; h++) {
+    const t = new Date(origin.getTime() + h * 3600_000);
+    const v = h <= 0 ? 0.85 : Math.min(2.0, 0.85 + (1.15 * h) / 24);
+    oceanEtss.push({ t, v });
+  }
+
+  const tide = [];
+  const weather = [];
+  for (let h = 0; h <= 120; h++) {
+    const t = new Date(origin.getTime() + h * 3600_000);
+    tide.push({ t, v: 3.0 });
+    weather.push({ t, windSpeedMph: 8, windDirectionDeg: 115, pressureHpa: 1013.25, precipIn: 0 });
+  }
+
+  const pts = synthesizeOperationalForecast({
+    spec: CAROLINA_BEACH_BASIN_SPEC,
+    issuedAt: origin,
+    recentResidual,
+    tide,
+    oceanEtss,
+    weather,
+  });
+
+  // At +36h, raw ETSS has been +2.0 ft for 12h. Old formula (subtidalMean 0.17 + (2.0 - 0.85)) dragged oceanSurgeFt down to ~1.32 ft!
+  // New origin-bias formula must stay within ~0.15 ft of true +2.05 ft ocean surge!
+  const pt36 = pts[36];
+  assert.ok(
+    pt36.drivers.oceanSurgeFt > 1.85,
+    `Expected oceanSurgeFt > 1.85 ft during sustained +2.0 ft storm surge (no subtidalMean drag-down), got ${pt36.drivers.oceanSurgeFt}`
+  );
+  // Output noaaSurgeFt must preserve raw M2-smoothed NOAA ETSS (~2.0 ft) rather than lagged state
+  assert.ok(
+    typeof pt36.noaaSurgeFt === 'number' && pt36.noaaSurgeFt > 1.95,
+    `Expected un-lagged noaaSurgeFt ~2.0 ft for unbiased verification, got ${pt36.noaaSurgeFt}`
+  );
+
+  // Regime A (h=102) -> Regime B (h=103) transition must remain smooth (< 0.15 ft step)
+  const step102to103 = Math.abs(pts[103].drivers.oceanSurgeFt - pts[102].drivers.oceanSurgeFt);
+  assert.ok(
+    step102to103 < 0.15,
+    `Expected smooth Regime A -> B ocean boundary (< 0.15 ft), got ${step102to103.toFixed(3)} ft`
   );
 });
 

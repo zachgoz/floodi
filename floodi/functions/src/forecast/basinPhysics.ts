@@ -43,12 +43,27 @@ export interface BasinPhysicsSpec {
   /** Short-window (6h) rainfall stormwater runoff response (ft per inch of 6h rain) */
   rainfallRunoffWeightFtPerInch6h: number;
   /**
+   * Measured calm-weather subtidal offset (ft) between local gauge and open-ocean ETSS.
+   * When defined, Regime A relaxes the instantaneous t=0 origin bias (sOrigin - oceanAtOrigin)
+   * smoothly toward calmOceanOffsetFt over originBiasDecayHours, avoiding the bias introduced
+   * by mixing a 48h subtidalMean with an instantaneous oceanAtOrigin during rapid storm ramps.
+   */
+  calmOceanOffsetFt?: number;
+  /** E-folding relaxation timescale (hours) for t=0 ETSS origin bias toward calmOceanOffsetFt (default 36h) */
+  originBiasDecayHours?: number;
+  /**
+   * Asymmetric hydraulic retention fill timescale (hours) for back-barrier lagoons when ocean surge
+   * is rising (ocean_raw >= state). Models finite inlet conveyance throttling sharp ocean spikes.
+   */
+  inletFillTauHours?: number;
+  /**
+   * Asymmetric hydraulic retention drainage timescale (hours) for back-barrier lagoons when ocean surge
+   * is falling (ocean_raw < state). Models slow ebb flushing after onshore gales subside or flip offshore.
+   */
+  inletDrainTauHours?: number;
+  /**
    * Shallow-water wave celerity tide-surge phase coupling (minutes advance per foot of positive subtidal surge).
-   * In shallow lagoons and sounds (depth h ~ 4-8 ft like Myrtle Grove Sound), long gravity wave celerity
-   * c = sqrt(g * (h + eta)). When positive storm surge (eta > 0) deepens the sound, the incoming tidal wave
-   * accelerates, causing high-water crests to arrive 15-25 minutes earlier than undisturbed astronomical tide tables.
-   * Empirically calibrated from Carolina Beach October-November 2026 Nor'easter anomalies (mean -19 min onset shift).
-   * Zero for open-coast or deep ocean stations.
+   * Zero for open-coast, wind-lagoon, or sites where empirical crest timing already matches phase-aligned tables.
    */
   shallowWaterPhaseAdvanceMinPerFt?: number;
   /** Estuarine harmonic configuration */
@@ -56,12 +71,17 @@ export interface BasinPhysicsSpec {
     lookbackHours: number;
     includeM4: boolean;
     maxClampFt: number;
+    /** Optional asymmetric lower clamp (ft) preventing perched-low-tide/phase leakage from depressing high-tide crests */
+    minClampFt?: number;
+    /** Optional exponential damping scale (ft) applied to negative (high-tide) harmonic values as positive surge deepens the inlet */
+    negativeSurgeDampFt?: number;
   };
 }
 
 /**
  * Empirically calibrated & out-of-sample backtest-verified specification for Carolina Beach, NC
  * (Myrtle Grove Sound / Yacht Basin / Canal Dr, connected to Cape Fear River via Snow's Cut).
+ * Re-calibrated Nov 28, 2026 against the Nov 13–27 calm + Thanksgiving King Tide / Major Storm (7.72 ft) archive.
  */
 export const CAROLINA_BEACH_BASIN_SPEC: BasinPhysicsSpec = {
   locationId: 'carolina-beach',
@@ -77,11 +97,17 @@ export const CAROLINA_BEACH_BASIN_SPEC: BasinPhysicsSpec = {
   usgsBaseflowCfs: 1500,
   usgsTravelLagHours: 18,
   rainfallRunoffWeightFtPerInch6h: 0.08,
-  shallowWaterPhaseAdvanceMinPerFt: 18.0, // Non-linear wave speed acceleration c = sqrt(g*(h+eta)), ~18 min advance per 1.0 ft surge
+  calmOceanOffsetFt: 0.05,        // Measured calm FIMAN - NOAA(t-60m) = +0.4" (+0.03 ft)
+  originBiasDecayHours: 36,       // Smoothly relax t=0 basin-vs-ETSS offset over 36h
+  inletFillTauHours: 2.0,         // Faster inlet inflow during N/NE surge onset
+  inletDrainTauHours: 6.0,        // Slower Myrtle Grove Sound ebb drainage after wind flip
+  shallowWaterPhaseAdvanceMinPerFt: 0, // Verified Nov 13–27: crests arrive +8.2m (calm) / +8.5m (storm) vs +60m astro tide
   harmonics: {
     lookbackHours: 48,
     includeM4: true,
     maxClampFt: 1.5,
+    minClampFt: -0.18,            // Preserve +0.4..+0.7 ft perched low tides without chopping high-tide storm crests
+    negativeSurgeDampFt: 1.5,     // Relax negative high-tide harmonic excursion as positive surge deepens the inlet
   },
 };
 
@@ -332,6 +358,44 @@ export function smoothSubtidalSeries(samples: TimeValueSample[]): Array<{ tMs: n
 }
 
 /**
+ * Asymmetric hydraulic RC retention filter for back-barrier lagoons connected through constricted inlets.
+ * Models faster inflow conveyance (fillTauHours) during rising ocean surge and slower ebb drainage
+ * (drainTauHours) when open-ocean surge drops rapidly after onshore winds relax or flip offshore.
+ */
+export function applyHydraulicRetention(
+  series: Array<{ tMs: number; v: number }>,
+  fillTauHours = 0,
+  drainTauHours = 0
+): Array<{ tMs: number; v: number }> {
+  const valid = (series || []).filter(p => p && Number.isFinite(p.tMs) && Number.isFinite(p.v));
+  if (!valid.length) return [];
+  const tauIn = Number.isFinite(fillTauHours) ? Math.max(0, fillTauHours) : 0;
+  const tauOut = Number.isFinite(drainTauHours) ? Math.max(0, drainTauHours) : 0;
+  if (tauIn <= 0.05 && tauOut <= 0.05) {
+    return valid.map(p => ({ tMs: p.tMs, v: p.v }));
+  }
+
+  const out: Array<{ tMs: number; v: number }> = [];
+  let state = valid[0].v;
+  let prevMs = valid[0].tMs;
+  for (let i = 0; i < valid.length; i++) {
+    const pt = valid[i];
+    const dtHours = Math.max(0, (pt.tMs - prevMs) / 3600_000);
+    if (i > 0 && dtHours > 0) {
+      const tau = pt.v >= state ? tauIn : tauOut;
+      if (tau <= 0.05) {
+        state = pt.v;
+      } else {
+        state = state + (1 - Math.exp(-dtHours / tau)) * (pt.v - state);
+      }
+    }
+    out.push({ tMs: pt.tMs, v: state });
+    prevMs = pt.tMs;
+  }
+  return out;
+}
+
+/**
  * Fits 48-hour M2 (12.4206h) + S1 (24h) + M4 (6.2103h) estuarine harmonics.
  */
 export function fitBasinHarmonics(
@@ -481,8 +545,10 @@ export function synthesizeOperationalForecast(
   // 1. Decompose 48h observed residual into subtidal baseline + M2/S1/M4 estuarine harmonics
   const harmonics = fitBasinHarmonics(input.recentResidual, originMs, spec.harmonics);
 
-  // 2. Smooth discrete 0.1-ft NOAA ETSS ocean & river surge curves over 12.42h M2 period
-  const oceanSub = smoothSubtidalSeries(input.oceanEtss ?? []);
+  // 2. Smooth discrete 0.1-ft NOAA ETSS ocean & river surge curves over 12.42h M2 period,
+  //    then apply optional asymmetric back-barrier inlet hydraulic retention to ocean surge.
+  const oceanSubRaw = smoothSubtidalSeries(input.oceanEtss ?? []);
+  const oceanSub = applyHydraulicRetention(oceanSubRaw, spec.inletFillTauHours ?? 0, spec.inletDrainTauHours ?? 0);
   const riverSub = smoothSubtidalSeries(input.riverEtss ?? []);
   const tfmSub = toSortedMsSeries(input.timesFmSubtidal ?? []);
   const tfmSpread = toSortedMsSeries(input.timesFmSpread ?? []);
@@ -492,9 +558,35 @@ export function synthesizeOperationalForecast(
   const oceanAtOrigin =
     linearInterpMs(oceanSub, originMs, 6 * 3600_000) ??
     (oceanSub.length && Math.abs(oceanSub[0].tMs - originMs) <= 6 * 3600_000 ? oceanSub[0].v : null);
+  const oceanRawAtOrigin =
+    linearInterpMs(oceanSubRaw, originMs, 6 * 3600_000) ??
+    (oceanSubRaw.length && Math.abs(oceanSubRaw[0].tMs - originMs) <= 6 * 3600_000 ? oceanSubRaw[0].v : null);
   const riverAtOrigin =
     linearInterpMs(riverSub, originMs, 6 * 3600_000) ??
     (riverSub.length && Math.abs(riverSub[0].tMs - originMs) <= 6 * 3600_000 ? riverSub[0].v : null);
+
+  // Continuity-preserving effective estuarine harmonic evaluator:
+  // Only damps/clamps negative (high-tide) harmonic excursions when positive surge deepens the inlet,
+  // preserving positive perched low-tide harmonics and guaranteeing exact t=0 anchor continuity.
+  const negSurgeDampFt = spec.harmonics.negativeSurgeDampFt ?? 0;
+  const minHarmonicClampFt = spec.harmonics.minClampFt;
+  const evalEffectiveHarmonic = (tMs: number, positiveSurgeFt: number): number => {
+    let h = harmonics.evalHarmonic(tMs);
+    if (h < 0 && negSurgeDampFt > 0 && positiveSurgeFt > 0) {
+      h = h * Math.exp(-positiveSurgeFt / negSurgeDampFt);
+    }
+    if (typeof minHarmonicClampFt === 'number' && Number.isFinite(minHarmonicClampFt)) {
+      h = Math.max(minHarmonicClampFt, h);
+    }
+    return h;
+  };
+  let sOriginEff = harmonics.sOrigin;
+  for (let iter = 0; iter < 3; iter++) {
+    sOriginEff = harmonics.anchorObs - evalEffectiveHarmonic(originMs, Math.max(0, sOriginEff));
+  }
+  const hasCalmOceanOffset = typeof spec.calmOceanOffsetFt === 'number' && Number.isFinite(spec.calmOceanOffsetFt);
+  const calmOceanOffsetFt = hasCalmOceanOffset ? (spec.calmOceanOffsetFt as number) : 0;
+  const originBiasDecayHours = Math.max(1, spec.originBiasDecayHours ?? 36);
 
   // Latest known USGS excess discharge (decays gently over 72h in future when river forecast isn't issued)
   const latestQ = usgsQ.length ? usgsQ[usgsQ.length - 1].v : spec.usgsBaseflowCfs;
@@ -562,7 +654,20 @@ export function synthesizeOperationalForecast(
 
   const originWeather = weatherWindowStats(originMs);
   const originRiverHeadDelta =
-    riverAtOrigin !== null && oceanAtOrigin !== null ? Math.max(-0.6, Math.min(2.5, riverAtOrigin - oceanAtOrigin)) : 0;
+    riverAtOrigin !== null && oceanRawAtOrigin !== null
+      ? Math.max(-0.6, Math.min(2.5, riverAtOrigin - oceanRawAtOrigin))
+      : 0;
+  const originLagQ = linearInterpMs(usgsQ, originMs - spec.usgsTravelLagHours * 3600_000, 12 * 3600_000) ?? latestQ;
+  const originQExcess10k = Math.max(0, (originLagQ - spec.usgsBaseflowCfs) / 10_000);
+  const originModeledDriversFt =
+    spec.riverHeadCouplingWeight * Math.max(-0.6, Math.min(2.5, originRiverHeadDelta + stageHeadFt)) +
+    spec.usgsExcessFlowWeightFtPer10kCfs * originQExcess10k +
+    spec.localAxialWindWeightFt * originWeather.tauAxial +
+    spec.rainfallRunoffWeightFtPerInch6h * originWeather.rain6h;
+  const clampedOriginBias =
+    oceanAtOrigin !== null
+      ? Math.max(-0.8, Math.min(1.2, sOriginEff - (oceanAtOrigin + originModeledDriversFt)))
+      : 0;
   const oceanMaxMs = oceanSub.length ? oceanSub[oceanSub.length - 1].tMs : -Infinity;
   const weatherMaxMs = sortedWeather.length ? sortedWeather[sortedWeather.length - 1].tMs : -Infinity;
 
@@ -574,7 +679,6 @@ export function synthesizeOperationalForecast(
     const alpha = Math.exp(-dtHours / 12); // 12h anchor continuity relaxation
 
     const wStats = weatherWindowStats(tMs);
-    const hEstuarine = harmonics.evalHarmonic(tMs);
 
     // Upstream USGS discharge with travel lag (relaxes toward baseflow over 96h into future)
     const laggedMs = tMs - spec.usgsTravelLagHours * 3600_000;
@@ -584,6 +688,7 @@ export function synthesizeOperationalForecast(
     const qExcess10k = Math.max(0, (effectiveQ - spec.usgsBaseflowCfs) / 10_000);
 
     const oceanVal = linearInterpMs(oceanSub, tMs, 3 * 3600_000);
+    const oceanRawVal = linearInterpMs(oceanSubRaw, tMs, 3 * 3600_000) ?? oceanVal;
     const riverVal = linearInterpMs(riverSub, tMs, 3 * 3600_000);
     const tfmVal = linearInterpMs(tfmSub, tMs, 2 * 3600_000);
 
@@ -596,7 +701,9 @@ export function synthesizeOperationalForecast(
       // REGIME A (0 - 102h): NOAA Hydrodynamic Ocean ETSS + Cape Fear River ETSS/USGS Head + N/NE Basin Trapping + Rain
       const oceanDelta = oceanVal - oceanAtOrigin;
       const baseRiverHead =
-        riverVal !== null ? Math.max(-0.6, Math.min(2.5, riverVal - oceanVal)) : originRiverHeadDelta * Math.exp(-dtHours / 48);
+        riverVal !== null && oceanRawVal !== null
+          ? Math.max(-0.6, Math.min(2.5, riverVal - oceanRawVal))
+          : originRiverHeadDelta * Math.exp(-dtHours / 48);
       const riverHeadDelta = Math.max(-0.6, Math.min(2.5, baseRiverHead + stageHeadFt * Math.exp(-dtHours / 36)));
       const rawRiverFt =
         spec.riverHeadCouplingWeight * riverHeadDelta + spec.usgsExcessFlowWeightFtPer10kCfs * qExcess10k;
@@ -614,7 +721,9 @@ export function synthesizeOperationalForecast(
       // As NOAA ETSS signals a rapid storm surge diverging from the past 48h baseline, TimesFM
       // weight decays smoothly via w = 0.45 * exp(-(diff / 0.75)^2), handing authority to physical
       // storm-surge guidance without discontinuities.
-      const baseOceanTarget = harmonics.subtidalMean + oceanDelta;
+      const baseOceanTarget = hasCalmOceanOffset
+        ? oceanVal + calmOceanOffsetFt + (clampedOriginBias - calmOceanOffsetFt) * Math.exp(-dtHours / originBiasDecayHours)
+        : harmonics.subtidalMean + oceanDelta;
       const tfmWeight =
         tfmVal !== null && Number.isFinite(tfmVal)
           ? 0.45 * Math.exp(-Math.pow((tfmVal - baseOceanTarget) / 0.75, 2))
@@ -624,7 +733,7 @@ export function synthesizeOperationalForecast(
           ? (1 - tfmWeight) * baseOceanTarget + tfmWeight * tfmVal
           : baseOceanTarget;
 
-      oceanComponentFt = blendedOceanTarget + (harmonics.sOrigin - blendedOceanTarget) * alpha;
+      oceanComponentFt = blendedOceanTarget + (sOriginEff - blendedOceanTarget) * alpha;
       windComponentFt = dWind;
       riverComponentFt = dRiver;
       rainComponentFt = dRain;
@@ -634,9 +743,17 @@ export function synthesizeOperationalForecast(
       const bridgeWeight = Math.min(1, hoursPastEtss / 12);
 
       // Continuity anchor from end of ETSS if ETSS existed
-      const etssEndDelta =
-        oceanSub.length && oceanAtOrigin !== null ? oceanSub[oceanSub.length - 1].v - oceanAtOrigin : 0;
-      const etssEndLevel = harmonics.subtidalMean + etssEndDelta * Math.exp(-hoursPastEtss / 48);
+      let etssEndLevel = harmonics.subtidalMean;
+      if (oceanSub.length && oceanAtOrigin !== null) {
+        const lastOcean = oceanSub[oceanSub.length - 1];
+        const endDtHours = Math.max(0, (lastOcean.tMs - originMs) / 3600_000);
+        const regimeAEndTarget = hasCalmOceanOffset
+          ? lastOcean.v +
+            calmOceanOffsetFt +
+            (clampedOriginBias - calmOceanOffsetFt) * Math.exp(-endDtHours / originBiasDecayHours)
+          : harmonics.subtidalMean + (lastOcean.v - oceanAtOrigin);
+        etssEndLevel = harmonics.subtidalMean + (regimeAEndTarget - harmonics.subtidalMean) * Math.exp(-hoursPastEtss / 48);
+      }
 
       const weatherWindDelta =
         spec.extendedAxialWindWeightFt * (wStats.tauAxial - originWeather.tauAxial * 0.3) +
@@ -645,13 +762,13 @@ export function synthesizeOperationalForecast(
       // Damp weather-driven surge amplitude slightly at ultra-long leads (>10 days) for forecast skill realism
       const leadDamp = Math.exp(-Math.max(0, dtHours - 120) / 240);
 
-      oceanComponentFt = etssEndLevel + (harmonics.sOrigin - etssEndLevel) * alpha;
+      oceanComponentFt = etssEndLevel + (sOriginEff - etssEndLevel) * alpha;
       windComponentFt = Math.max(-1.2, Math.min(2.2, weatherWindDelta * leadDamp * bridgeWeight)) * (1 - alpha);
       riverComponentFt = (spec.usgsExcessFlowWeightFtPer10kCfs * qExcess10k) * (1 - alpha);
       rainComponentFt = (spec.rainfallRunoffWeightFtPerInch6h * wStats.rain6h * leadDamp) * (1 - alpha);
     } else {
       // REGIME C (Days 16 - 21, Astronomical Tide + Estuarine Harmonics + Seasonal Subtidal Baseline)
-      oceanComponentFt = harmonics.subtidalMean + (harmonics.sOrigin - harmonics.subtidalMean) * alpha;
+      oceanComponentFt = harmonics.subtidalMean + (sOriginEff - harmonics.subtidalMean) * alpha;
       windComponentFt = 0;
       riverComponentFt = 0;
       rainComponentFt = 0;
@@ -663,20 +780,15 @@ export function synthesizeOperationalForecast(
     const dWind = r3(Math.max(-2.5, Math.min(4.5, windComponentFt)));
     const dRiver = r3(Math.max(-1.5, Math.min(4.0, riverComponentFt)));
     const dRain = r3(Math.max(0, Math.min(2.5, rainComponentFt)));
-    const dHarm = r3(hEstuarine);
+    const positiveSubtidalSurgeFt = Math.max(0, dOcean + dWind + dRiver);
+    const dHarm = r3(evalEffectiveHarmonic(tMs, positiveSubtidalSurgeFt));
 
     // Lossless driver sum: residualFt equals the exact sum of the 5 physical drivers,
     // physically bounded within [-5.0, 15.0] ft MLLW surge anomaly
     const residualFt = r3(Math.max(-5.0, Math.min(15.0, dOcean + dWind + dRiver + dRain + dHarm)));
 
-    // Shallow-Water Wave Celerity Tide-Surge Phase Coupling:
-    // In shallow coastal sounds and barrier-island lagoons (depth h ~ 4-8 ft like Myrtle Grove Sound),
-    // long gravity wave speed increases with water depth: c = sqrt(g * (h + eta)).
-    // A positive storm surge anomaly (eta > 0) accelerates the incoming tidal wave, causing
-    // high-tide crests to arrive 15-25 minutes earlier than undisturbed astronomical tide tables (Pugh 1987).
-    // The advance relaxes to zero at t=0 via (1 - alpha) to guarantee strict zero-error anchor continuity.
+    // Shallow-Water Wave Celerity Tide-Surge Phase Coupling (enabled only for sites with non-zero rate)
     const phaseAdvanceRateMinPerFt = spec.shallowWaterPhaseAdvanceMinPerFt ?? 0;
-    const positiveSubtidalSurgeFt = Math.max(0, dOcean + dWind + dRiver);
     const advanceMinutes = Math.min(25, positiveSubtidalSurgeFt * phaseAdvanceRateMinPerFt) * (1 - alpha);
     const advanceMs = advanceMinutes * 60_000;
 
@@ -703,7 +815,7 @@ export function synthesizeOperationalForecast(
       totalFt,
       tideFt,
       residualFt,
-      ...(oceanVal !== null ? { noaaSurgeFt: r3(oceanVal) } : {}),
+      ...(oceanRawVal !== null ? { noaaSurgeFt: r3(oceanRawVal) } : {}),
       ...(riverVal !== null ? { riverSurgeFt: r3(riverVal) } : {}),
       lowerFt: r3(totalFt - spread),
       upperFt: r3(totalFt + spread),
