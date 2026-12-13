@@ -24,7 +24,7 @@ import {
   setupIonicReact
 } from '@ionic/react';
 import { IonReactRouter } from '@ionic/react-router';
-import { waterOutline, informationCircleOutline, notificationsOutline } from 'ionicons/icons';
+import { waterOutline, calendarOutline, informationCircleOutline, notificationsOutline } from 'ionicons/icons';
 import React, { Suspense, lazy } from 'react';
 import Tab2 from './pages/Tab2';
 import { PrivateRoute, AdminRoute } from 'src/components/routing';
@@ -76,6 +76,7 @@ const UserRoleManager = lazy(() => import('./components/admin/UserRoleManager').
 const Alerts = lazy(() => import('./pages/Alerts').then(m => ({ default: m.Alerts })));
 const AlertSettings = lazy(() => import('./pages/Alerts').then(m => ({ default: m.AlertSettings })));
 const UnsubscribeAlerts = lazy(() => import('./pages/Alerts').then(m => ({ default: m.UnsubscribeAlerts })));
+const KingTideCalendar = lazy(() => import('./pages/KingTideCalendar').then(m => ({ default: m.KingTideCalendar })));
 const RouteLoading = () => <IonPage><IonContent><p role="status" className="ion-padding">Loading…</p></IonContent></IonPage>;
 const DeferredRoute = ({ children }: React.PropsWithChildren) => <Suspense fallback={<RouteLoading />}>{children}</Suspense>;
 
@@ -189,6 +190,7 @@ const AppTabs: React.FC = () => {
         <AdminRoute exact path="/admin/users" redirectTo="/profile">
           <DeferredRoute><UserRoleManager /></DeferredRoute>
         </AdminRoute>
+        <Route exact path="/calendar"><DeferredRoute><KingTideCalendar /></DeferredRoute></Route>
         <Route exact path="/alerts/unsubscribe"><DeferredRoute><UnsubscribeAlerts /></DeferredRoute></Route>
         <Route exact path="/alerts/settings"><DeferredRoute><AlertSettings /></DeferredRoute></Route>
         <Route exact path="/alerts"><DeferredRoute><Alerts /></DeferredRoute></Route>
@@ -206,6 +208,10 @@ const AppTabs: React.FC = () => {
           <IonTabButton tab="tab2" href="/tab2">
             <IonIcon aria-hidden="true" icon={waterOutline} />
             <IonLabel>FloodCast</IonLabel>
+          </IonTabButton>
+          <IonTabButton tab="calendar" href="/calendar">
+            <IonIcon aria-hidden="true" icon={calendarOutline} />
+            <IonLabel>Calendar</IonLabel>
           </IonTabButton>
           <IonTabButton tab="alerts" href="/alerts">
             <IonIcon aria-hidden="true" icon={notificationsOutline} />

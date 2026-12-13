@@ -1,0 +1,631 @@
+.ktc-page {
+  max-width: 780px;
+  margin: 0 auto;
+  padding: 16px 14px 40px;
+  color: var(--ion-text-color);
+  font-size: 14px;
+}
+
+.ktc-toolbar-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 0 12px 0 4px;
+}
+
+.ktc-toolbar-title {
+  position: static;
+  text-align: left;
+  padding-inline: 10px 6px;
+  font-size: 1.05rem;
+  min-width: 0;
+}
+
+.ktc-year-pills {
+  display: inline-flex;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.14);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  flex-shrink: 0;
+}
+
+.ktc-year-pill {
+  border: none;
+  background: transparent;
+  color: var(--dash-subtitle-color);
+  font-size: 12.5px;
+  font-weight: 650;
+  padding: 5px 11px;
+  border-radius: 999px;
+  cursor: pointer;
+  min-height: 30px;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.ktc-year-pill.is-active {
+  background: var(--ion-color-primary);
+  color: #ffffff;
+}
+
+.ktc-card {
+  background: var(--dash-card-bg, var(--ion-card-background));
+  border: var(--dash-card-border, 1px solid rgba(148, 163, 184, 0.22));
+  border-radius: 20px;
+  padding: 16px 18px;
+  margin-bottom: 14px;
+}
+
+/* Next King Tide Hero Banner */
+.ktc-hero {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  background: linear-gradient(
+    135deg,
+    rgba(var(--ion-color-primary-rgb), 0.11) 0%,
+    rgba(99, 102, 241, 0.08) 100%
+  );
+  border-color: rgba(var(--ion-color-primary-rgb), 0.28);
+}
+
+.ktc-hero-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ktc-eyebrow {
+  font-size: 11.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--ion-color-primary);
+}
+
+.ktc-hero-title {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 750;
+  letter-spacing: -0.02em;
+  line-height: 1.25;
+}
+
+.ktc-hero-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  font-size: 13px;
+  color: var(--dash-subtitle-color);
+}
+
+.ktc-hero-meta strong {
+  color: var(--ion-text-color);
+  font-weight: 700;
+}
+
+.ktc-hero-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.ktc-btn-primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 38px;
+  padding: 6px 14px;
+  border-radius: 10px;
+  border: none;
+  background: var(--ion-color-primary);
+  color: #ffffff;
+  font-size: 13px;
+  font-weight: 650;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.ktc-btn-secondary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 38px;
+  padding: 6px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(148, 163, 184, 0.32);
+  background: rgba(148, 163, 184, 0.08);
+  color: var(--ion-text-color);
+  font-size: 13px;
+  font-weight: 600;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.ktc-btn-primary:hover,
+.ktc-btn-secondary:hover {
+  opacity: 0.9;
+}
+
+/* Segmented View Switcher */
+.ktc-view-switch {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 6px;
+  padding: 4px;
+  border-radius: 14px;
+  background: rgba(148, 163, 184, 0.12);
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  margin-bottom: 14px;
+}
+
+.ktc-view-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 40px;
+  border: none;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--dash-subtitle-color);
+  font-size: 13.5px;
+  font-weight: 650;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.ktc-view-btn.is-active {
+  background: var(--dash-card-bg, var(--ion-card-background));
+  color: var(--ion-text-color);
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.12);
+}
+
+/* Month Header & Navigation */
+.ktc-month-nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.ktc-month-label {
+  font-size: 18px;
+  font-weight: 750;
+  letter-spacing: -0.015em;
+  margin: 0;
+}
+
+.ktc-nav-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ktc-icon-btn {
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  background: rgba(148, 163, 184, 0.08);
+  color: var(--ion-text-color);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  font-size: 18px;
+}
+
+.ktc-today-btn {
+  min-height: 38px;
+  padding: 0 11px;
+  border-radius: 10px;
+  border: 1px solid rgba(var(--ion-color-primary-rgb), 0.32);
+  background: rgba(var(--ion-color-primary-rgb), 0.09);
+  color: var(--ion-color-primary);
+  font-size: 12.5px;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+/* Legend Strip */
+.ktc-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  margin-bottom: 12px;
+  font-size: 11.5px;
+  color: var(--dash-subtitle-color);
+}
+
+.ktc-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.ktc-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+.ktc-dot.flood { background: #ef4444; }
+.ktc-dot.minor { background: #eab308; }
+.ktc-dot.watch { background: #f59e0b; }
+.ktc-dot.king { background: #6366f1; }
+
+/* 7-Column Calendar Grid */
+.ktc-weekdays {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 4px;
+  margin-bottom: 6px;
+  text-align: center;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--dash-subtitle-color);
+}
+
+.ktc-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.ktc-cell-empty {
+  min-height: 68px;
+}
+
+.ktc-cell {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  align-items: stretch;
+  min-height: 70px;
+  padding: 6px 5px 5px;
+  border-radius: 12px;
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  background: rgba(148, 163, 184, 0.04);
+  color: var(--ion-text-color);
+  cursor: pointer;
+  text-align: left;
+  transition: transform 0.12s ease, border-color 0.15s ease, background 0.15s ease;
+}
+
+.ktc-cell:hover {
+  border-color: rgba(var(--ion-color-primary-rgb), 0.5);
+}
+
+.ktc-cell.is-past {
+  opacity: 0.72;
+}
+
+.ktc-cell.is-today {
+  border-color: var(--ion-color-primary);
+  box-shadow: inset 0 0 0 1px var(--ion-color-primary);
+}
+
+.ktc-cell.is-selected {
+  outline: 2px solid var(--ion-color-primary);
+  outline-offset: 1px;
+  background: rgba(var(--ion-color-primary-rgb), 0.11);
+}
+
+/* Severity / King Tide Cell Tints */
+.ktc-cell.lvl-king_tide {
+  background: rgba(99, 102, 241, 0.12);
+  border-color: rgba(99, 102, 241, 0.42);
+}
+
+.ktc-cell.lvl-watch {
+  background: rgba(245, 158, 11, 0.12);
+  border-color: rgba(245, 158, 11, 0.45);
+}
+
+.ktc-cell.lvl-minor {
+  background: rgba(234, 179, 8, 0.18);
+  border-color: rgba(234, 179, 8, 0.58);
+}
+
+.ktc-cell.lvl-moderate {
+  background: rgba(249, 115, 22, 0.2);
+  border-color: rgba(249, 115, 22, 0.62);
+}
+
+.ktc-cell.lvl-major,
+.ktc-cell.lvl-extreme {
+  background: rgba(239, 68, 68, 0.22);
+  border-color: rgba(239, 68, 68, 0.68);
+}
+
+.ktc-cell-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 2px;
+}
+
+.ktc-day-num {
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.ktc-cell.is-today .ktc-day-num {
+  color: var(--ion-color-primary);
+}
+
+.ktc-moon-glyph {
+  font-size: 11px;
+  line-height: 1;
+}
+
+.ktc-cell-bottom {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 4px;
+}
+
+.ktc-peak-val {
+  font-size: 11.5px;
+  font-weight: 700;
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+}
+
+.ktc-cell-tag {
+  font-size: 9.5px;
+  font-weight: 750;
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+  line-height: 1.1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ktc-cell-tag.king_tide { color: #4f46e5; }
+.ktc-cell-tag.watch { color: #b45309; }
+.ktc-cell-tag.minor { color: #a16207; }
+.ktc-cell-tag.moderate { color: #c2410c; }
+.ktc-cell-tag.major,
+.ktc-cell-tag.extreme { color: #b91c1c; }
+
+.ion-palette-dark .ktc-cell-tag.king_tide { color: #a5b4fc; }
+.ion-palette-dark .ktc-cell-tag.watch { color: #fbbf24; }
+.ion-palette-dark .ktc-cell-tag.minor { color: #fde047; }
+.ion-palette-dark .ktc-cell-tag.moderate { color: #fb923c; }
+.ion-palette-dark .ktc-cell-tag.major,
+.ion-palette-dark .ktc-cell-tag.extreme { color: #f87171; }
+
+/* Severity Pills */
+.ktc-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 750;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+}
+
+.ktc-pill.king_tide { background: rgba(99, 102, 241, 0.16); color: #4338ca; }
+.ktc-pill.watch { background: rgba(245, 158, 11, 0.18); color: #b45309; }
+.ktc-pill.minor { background: rgba(234, 179, 8, 0.2); color: #a16207; }
+.ktc-pill.moderate { background: rgba(249, 115, 22, 0.2); color: #c2410c; }
+.ktc-pill.major { background: rgba(239, 68, 68, 0.2); color: #b91c1c; }
+.ktc-pill.extreme { background: rgba(147, 51, 234, 0.22); color: #7e22ce; }
+.ktc-pill.normal { background: rgba(22, 163, 74, 0.14); color: #15803d; }
+
+.ion-palette-dark .ktc-pill.king_tide { color: #a5b4fc; }
+.ion-palette-dark .ktc-pill.watch { color: #fbbf24; }
+.ion-palette-dark .ktc-pill.minor { color: #facc15; }
+.ion-palette-dark .ktc-pill.moderate { color: #fb923c; }
+.ion-palette-dark .ktc-pill.major { color: #f87171; }
+.ion-palette-dark .ktc-pill.extreme { color: #c084fc; }
+.ion-palette-dark .ktc-pill.normal { color: #4ade80; }
+
+/* Selected Day Inspector Card */
+.ktc-detail-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.ktc-detail-date {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 750;
+}
+
+.ktc-detail-moon {
+  font-size: 13px;
+  color: var(--dash-subtitle-color);
+  margin-top: 3px;
+}
+
+.ktc-metrics-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin: 12px 0;
+}
+
+.ktc-metric-box {
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: rgba(148, 163, 184, 0.08);
+}
+
+.ktc-metric-box span {
+  display: block;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--dash-subtitle-color);
+}
+
+.ktc-metric-box strong {
+  display: block;
+  font-size: 15.5px;
+  font-weight: 750;
+  margin-top: 3px;
+}
+
+.ktc-metric-sub {
+  display: block;
+  font-size: 12px;
+  color: var(--dash-subtitle-color);
+  margin-top: 2px;
+}
+
+.ktc-tides-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 10px 0 14px;
+}
+
+.ktc-tide-chip {
+  padding: 6px 10px;
+  border-radius: 10px;
+  background: rgba(var(--ion-color-primary-rgb), 0.08);
+  border: 1px solid rgba(var(--ion-color-primary-rgb), 0.18);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.ktc-guidance {
+  margin: 8px 0 14px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: rgba(99, 102, 241, 0.08);
+  border: 1px solid rgba(99, 102, 241, 0.22);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+/* Annual King Tide Windows List View */
+.ktc-window-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ktc-window-item {
+  padding: 14px 16px;
+  border-radius: 16px;
+  background: var(--dash-card-bg, var(--ion-card-background));
+  border: var(--dash-card-border, 1px solid rgba(148, 163, 184, 0.22));
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ktc-window-item.is-past {
+  opacity: 0.68;
+}
+
+.ktc-window-item.has-live {
+  border-color: rgba(var(--ion-color-primary-rgb), 0.45);
+}
+
+.ktc-window-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ktc-window-dates {
+  font-size: 16px;
+  font-weight: 750;
+}
+
+.ktc-window-sub {
+  font-size: 13px;
+  color: var(--dash-subtitle-color);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+}
+
+.ktc-window-sub strong {
+  color: var(--ion-text-color);
+}
+
+.ktc-status-note {
+  font-size: 12.5px;
+  color: var(--dash-subtitle-color);
+  margin: 0;
+  line-height: 1.5;
+}
+
+.ktc-error-banner {
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid rgba(239, 68, 68, 0.45);
+  background: rgba(239, 68, 68, 0.08);
+  margin-bottom: 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+@media (max-width: 480px) {
+  .ktc-page {
+    padding: 12px 10px 36px;
+  }
+  .ktc-card {
+    padding: 14px 12px;
+    border-radius: 16px;
+  }
+  .ktc-grid {
+    gap: 3px;
+  }
+  .ktc-cell {
+    min-height: 62px;
+    padding: 5px 3px 4px;
+    border-radius: 10px;
+  }
+  .ktc-day-num {
+    font-size: 12px;
+  }
+  .ktc-peak-val {
+    font-size: 10.5px;
+  }
+  .ktc-cell-tag {
+    font-size: 8.5px;
+  }
+  .ktc-metrics-grid {
+    grid-template-columns: 1fr;
+  }
+}

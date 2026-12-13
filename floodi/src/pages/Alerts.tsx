@@ -447,6 +447,9 @@ export function Alerts() {
                 </div>
               </details>
             )}
+            <Link className="alerts-deep-link" to="/calendar">
+              Plan ahead with the annual King Tide &amp; Lunar Calendar →
+            </Link>
           </section>
 
           {/* Recent Advisory Bulletins */}
