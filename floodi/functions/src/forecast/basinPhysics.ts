@@ -62,6 +62,20 @@ export interface BasinPhysicsSpec {
    */
   inletDrainTauHours?: number;
   /**
+   * Direct coast-normal onshore wind bearing (deg from North, e.g. 135° SE perpendicular to Carolina Beach).
+   * Used in Regime A to add positive-only onshore wind setup when coarse NOAA ETSS under-resolves mesoscale SE fronts.
+   */
+  directOnshoreBearingDeg?: number;
+  /** Positive-only direct onshore wind setup weight in Regime A (ft per unit onshore stress > 0) */
+  localDirectOnshoreWindWeightFt?: number;
+  /** When true and direct onshore wind stress is active (> 0.1), clamps negative axial fetch wind to >= 0 */
+  suppressNegativeAxialWhenOnshore?: boolean;
+  /**
+   * When true, Regime A passes incoming driver ramps (raw(t) - raw(0)) through immediately while relaxing
+   * origin drivers via raw(0) * (1 - alpha), preventing (1 - alpha) from damping 3h-6h storm ramps.
+   */
+  useDeltaDriverForcing?: boolean;
+  /**
    * Shallow-water wave celerity tide-surge phase coupling (minutes advance per foot of positive subtidal surge).
    * Zero for open-coast, wind-lagoon, or sites where empirical crest timing already matches phase-aligned tables.
    */
@@ -81,14 +95,18 @@ export interface BasinPhysicsSpec {
 /**
  * Empirically calibrated & out-of-sample backtest-verified specification for Carolina Beach, NC
  * (Myrtle Grove Sound / Yacht Basin / Canal Dr, connected to Cape Fear River via Snow's Cut).
- * Re-calibrated Nov 28, 2026 against the Nov 13–27 calm + Thanksgiving King Tide / Major Storm (7.72 ft) archive.
+ * Re-calibrated Dec 14, 2026 (M6) against Nov 13–27 (calm + 7.72 ft NE Major Storm) and Dec 14 (6.66 ft SE Storm).
  */
 export const CAROLINA_BEACH_BASIN_SPEC: BasinPhysicsSpec = {
   locationId: 'carolina-beach',
   regime: 'back-barrier-lagoon',
   axialFetchBearingDeg: 25,       // NNE wind down Myrtle Grove Sound straight into CB Yacht Basin
   onshoreEkmanBearingDeg: 70,     // ENE along-shelf Ekman transport
+  directOnshoreBearingDeg: 130,   // Direct SE onshore normal to Carolina Beach / Cape Fear coast (active within ±60°: 070°-190°)
   localAxialWindWeightFt: 0.08,   // Extra local basin trapping above open-ocean Wrightsville ETSS
+  localDirectOnshoreWindWeightFt: 0.25, // Positive-only SE onshore wind setup compensating for coarse ETSS under-prediction
+  suppressNegativeAxialWhenOnshore: true, // Never subtract negative NNE axial wind during SE/SSE onshore gales
+  useDeltaDriverForcing: true,    // Pass incoming 3h-6h wind/rain/river storm ramps through without (1 - alpha) damping
   extendedAxialWindWeightFt: 0.95,// Full NNE wind setup for Days 5-16 beyond 102h ETSS window
   extendedOnshoreWindWeightFt: 0.24,
   inverseBarometerWeightFtPer10Hpa: 0.30,
@@ -606,13 +624,35 @@ export function synthesizeOperationalForecast(
     .filter(w => Number.isFinite(w.tMs))
     .sort((a, b) => a.tMs - b.tMs);
 
+  const directOnshoreBearing = spec.directOnshoreBearingDeg;
+  const localDirectOnshoreWeight = spec.localDirectOnshoreWindWeightFt ?? 0;
+  const suppressNegAxialWhenOnshore = Boolean(spec.suppressNegativeAxialWhenOnshore);
+  const useDeltaDriverForcing = Boolean(spec.useDeltaDriverForcing);
+
+  const directOnshoreStress = (wSpd: number, wDir: number, bearing: number): number => {
+    // Focused ±60° onshore lobe: cos(d - bearing) > 0.5 (active 070°-190° for 130° SE, strictly 0 at 205° SSW blowout)
+    const cosProj = Math.cos((wDir - bearing) * DEG_TO_RAD);
+    if (cosProj <= 0.5) return 0;
+    const lobe = (cosProj - 0.5) / 0.5; // 0 at ±60°, 1.0 dead-onshore
+    const mag = Math.abs(directionalWindStress(wSpd, bearing, bearing));
+    return Math.min(4.5, mag * lobe);
+  };
+
   const weatherWindowStats = (targetMs: number) => {
     if (!sortedWeather.length) {
-      return { tauAxial: 0, tauOnshore: 0, invBaro10: 0, rain6h: 0, nearest: null as (typeof sortedWeather)[0] | null };
+      return {
+        tauAxial: 0,
+        tauOnshore: 0,
+        tauDirectOnshorePos: 0,
+        invBaro10: 0,
+        rain6h: 0,
+        nearest: null as (typeof sortedWeather)[0] | null,
+      };
     }
     const winStart = targetMs - 6 * 3600_000;
     let sumAxial = 0;
     let sumOnshore = 0;
+    let sumDirectOnshorePos = 0;
     let sumBaro = 0;
     let wCount = 0;
     let rain6h = 0;
@@ -629,6 +669,9 @@ export function synthesizeOperationalForecast(
         if (w.wSpd !== undefined && w.wDir !== undefined) {
           sumAxial += directionalWindStress(w.wSpd, w.wDir, spec.axialFetchBearingDeg);
           sumOnshore += directionalWindStress(w.wSpd, w.wDir, spec.onshoreEkmanBearingDeg);
+          if (typeof directOnshoreBearing === 'number' && Number.isFinite(directOnshoreBearing)) {
+            sumDirectOnshorePos += directOnshoreStress(w.wSpd, w.wDir, directOnshoreBearing);
+          }
           wCount++;
         }
         if (w.press !== undefined) {
@@ -640,16 +683,26 @@ export function synthesizeOperationalForecast(
     if (wCount === 0 && nearest && nearest.wSpd !== undefined && nearest.wDir !== undefined) {
       sumAxial = directionalWindStress(nearest.wSpd, nearest.wDir, spec.axialFetchBearingDeg);
       sumOnshore = directionalWindStress(nearest.wSpd, nearest.wDir, spec.onshoreEkmanBearingDeg);
+      if (typeof directOnshoreBearing === 'number' && Number.isFinite(directOnshoreBearing)) {
+        sumDirectOnshorePos = directOnshoreStress(nearest.wSpd, nearest.wDir, directOnshoreBearing);
+      }
       sumBaro = nearest.press !== undefined ? (1013.25 - nearest.press) / 10 : 0;
       wCount = 1;
     }
     return {
       tauAxial: wCount > 0 ? sumAxial / wCount : 0,
       tauOnshore: wCount > 0 ? sumOnshore / wCount : 0,
+      tauDirectOnshorePos: wCount > 0 ? sumDirectOnshorePos / wCount : 0,
       invBaro10: wCount > 0 ? sumBaro / wCount : 0,
       rain6h: Math.min(8, rain6h),
       nearest,
     };
+  };
+
+  const calcRegimeAWindFt = (w: { tauAxial: number; tauDirectOnshorePos: number }) => {
+    const effectiveAxial =
+      suppressNegAxialWhenOnshore && w.tauDirectOnshorePos > 0.1 ? Math.max(0, w.tauAxial) : w.tauAxial;
+    return spec.localAxialWindWeightFt * effectiveAxial + localDirectOnshoreWeight * w.tauDirectOnshorePos;
   };
 
   const originWeather = weatherWindowStats(originMs);
@@ -659,11 +712,12 @@ export function synthesizeOperationalForecast(
       : 0;
   const originLagQ = linearInterpMs(usgsQ, originMs - spec.usgsTravelLagHours * 3600_000, 12 * 3600_000) ?? latestQ;
   const originQExcess10k = Math.max(0, (originLagQ - spec.usgsBaseflowCfs) / 10_000);
-  const originModeledDriversFt =
+  const originRiverFt =
     spec.riverHeadCouplingWeight * Math.max(-0.6, Math.min(2.5, originRiverHeadDelta + stageHeadFt)) +
-    spec.usgsExcessFlowWeightFtPer10kCfs * originQExcess10k +
-    spec.localAxialWindWeightFt * originWeather.tauAxial +
-    spec.rainfallRunoffWeightFtPerInch6h * originWeather.rain6h;
+    spec.usgsExcessFlowWeightFtPer10kCfs * originQExcess10k;
+  const originWindFt = calcRegimeAWindFt(originWeather);
+  const originRainFt = spec.rainfallRunoffWeightFtPerInch6h * originWeather.rain6h;
+  const originModeledDriversFt = originRiverFt + originWindFt + originRainFt;
   const clampedOriginBias =
     oceanAtOrigin !== null
       ? Math.max(-0.8, Math.min(1.2, sOriginEff - (oceanAtOrigin + originModeledDriversFt)))
@@ -707,13 +761,20 @@ export function synthesizeOperationalForecast(
       const riverHeadDelta = Math.max(-0.6, Math.min(2.5, baseRiverHead + stageHeadFt * Math.exp(-dtHours / 36)));
       const rawRiverFt =
         spec.riverHeadCouplingWeight * riverHeadDelta + spec.usgsExcessFlowWeightFtPer10kCfs * qExcess10k;
-      const rawWindFt = spec.localAxialWindWeightFt * wStats.tauAxial;
+      const rawWindFt = calcRegimeAWindFt(wStats);
       const rawRainFt = spec.rainfallRunoffWeightFtPerInch6h * wStats.rain6h;
 
-      // Physical driver components scale smoothly with (1 - alpha) as the origin anchor relaxes
-      const dRiver = rawRiverFt * (1 - alpha);
-      const dWind = rawWindFt * (1 - alpha);
-      const dRain = rawRainFt * (1 - alpha);
+      // Delta-forcing passes incoming 3h-6h storm ramps (raw(t) - raw(0)) through immediately
+      // while still relaxing the origin baseline smoothly via raw(0) * (1 - alpha) so t=0 stays exact.
+      const dRiver = useDeltaDriverForcing
+        ? (rawRiverFt - originRiverFt) + originRiverFt * (1 - alpha)
+        : rawRiverFt * (1 - alpha);
+      const dWind = useDeltaDriverForcing
+        ? (rawWindFt - originWindFt) + originWindFt * (1 - alpha)
+        : rawWindFt * (1 - alpha);
+      const dRain = useDeltaDriverForcing
+        ? (rawRainFt - originRainFt) + originRainFt * (1 - alpha)
+        : rawRainFt * (1 - alpha);
 
       // Operational TimesFM-3 Subtidal Foundation Model:
       // Smooth Gaussian divergence taper prevents vertical step cliffs during rapid storm surge
@@ -749,8 +810,8 @@ export function synthesizeOperationalForecast(
         const endDtHours = Math.max(0, (lastOcean.tMs - originMs) / 3600_000);
         const regimeAEndTarget = hasCalmOceanOffset
           ? lastOcean.v +
-            calmOceanOffsetFt +
-            (clampedOriginBias - calmOceanOffsetFt) * Math.exp(-endDtHours / originBiasDecayHours)
+          calmOceanOffsetFt +
+          (clampedOriginBias - calmOceanOffsetFt) * Math.exp(-endDtHours / originBiasDecayHours)
           : harmonics.subtidalMean + (lastOcean.v - oceanAtOrigin);
         etssEndLevel = harmonics.subtidalMean + (regimeAEndTarget - harmonics.subtidalMean) * Math.exp(-hoursPastEtss / 48);
       }
@@ -803,12 +864,22 @@ export function synthesizeOperationalForecast(
     const tideFt = r3(adjustedTide);
     const totalFt = r3(Math.max(-2.0, Math.min(22.0, tideFt + residualFt)));
 
-    // Calibrated uncertainty growth with lead time
+    // Calibrated uncertainty growth with lead time + mesoscale storm-regime widening
+    // (widens P10-P90 envelope during strong onshore gales, rapid low pressure, or heavy rain while leaving calm days untouched)
     const rawSpread = linearInterpMs(tfmSpread, tMs, 3 * 3600_000);
-    const spread =
+    const baseSpread =
       rawSpread !== null && rawSpread > 0.15
         ? Math.min(1.25, Math.max(0.22, rawSpread))
         : Math.min(1.25, 0.22 + 0.0035 * dtHours);
+    const stormUncertaintyFt =
+      Math.min(
+        0.55,
+        0.18 * Math.max(0, wStats.tauDirectOnshorePos - 0.35) +
+          0.08 * Math.max(0, wStats.invBaro10 - 0.3) +
+          0.06 * Math.max(0, wStats.rain6h - 0.4)
+      ) *
+      (1 - alpha);
+    const spread = Math.min(1.45, baseSpread + stormUncertaintyFt);
 
     out.push({
       t: new Date(tMs).toISOString(),

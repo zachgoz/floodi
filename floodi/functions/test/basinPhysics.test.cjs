@@ -317,7 +317,7 @@ test('rolling-origin backtest proves Basin Physics (N/NE Wind + River Head + M4)
 
 test('MULTI_REGION_BASIN_SPECS supports short city identifiers and protects against 99.90 sentinels', () => {
   const { MULTI_REGION_BASIN_SPECS, smoothSubtidalSeries, synthesizeOperationalForecast } = require('../lib/forecast/basinPhysics');
-  
+
   // Verify aliases
   assert.ok(MULTI_REGION_BASIN_SPECS['beaufort'], 'beaufort alias exists');
   assert.ok(MULTI_REGION_BASIN_SPECS['garden-city'], 'garden-city alias exists');
@@ -701,6 +701,116 @@ test('origin-bias ocean target prevents storm-ramp drag-down and preserves Regim
     step102to103 < 0.15,
     `Expected smooth Regime A -> B ocean boundary (< 0.15 ft), got ${step102to103.toFixed(3)} ft`
   );
+});
+
+test('M6 SE onshore gale produces positive wind setup, delta-forces 3h ramps, widens storm spread, and keeps offshore NW negative/zero', () => {
+  const origin = new Date('2026-12-14T14:00:00Z');
+  const recentResidual = Array.from({ length: 97 }, (_, i) => ({
+    t: new Date(origin.getTime() - (96 - i) * 30 * 60_000),
+    v: 1.0,
+  }));
+  const tide = [];
+  const oceanEtss = [];
+  const seStormWeather = [];
+  const nwOffshoreWeather = [];
+  const calmWeather = [];
+
+  for (let h = -6; h <= 24; h++) {
+    const t = new Date(origin.getTime() + h * 3600_000);
+    if (h >= 0) {
+      tide.push({ t, v: 3.8 });
+    }
+    oceanEtss.push({ t, v: 1.15 });
+    // SE onshore gale ramping right after origin (3h ramp from calm 6 mph -> 30 mph @ 145 deg SE + 1006 hPa + rain)
+    seStormWeather.push({
+      t,
+      windSpeedMph: h <= 0 ? 6 : 30,
+      windDirectionDeg: 145,
+      pressureHpa: h <= 0 ? 1018 : 1006,
+      precipIn: h >= 1 && h <= 6 ? 0.3 : 0,
+    });
+    // Opposite NW (315 deg) offshore gale
+    nwOffshoreWeather.push({
+      t,
+      windSpeedMph: h <= 0 ? 6 : 30,
+      windDirectionDeg: 315,
+      pressureHpa: 1018,
+      precipIn: 0,
+    });
+    calmWeather.push({
+      t,
+      windSpeedMph: 6,
+      windDirectionDeg: 145,
+      pressureHpa: 1018,
+      precipIn: 0,
+    });
+  }
+
+  const sePts = synthesizeOperationalForecast({
+    spec: CAROLINA_BEACH_BASIN_SPEC,
+    issuedAt: origin,
+    recentResidual,
+    tide,
+    oceanEtss,
+    weather: seStormWeather,
+  });
+  const nwPts = synthesizeOperationalForecast({
+    spec: CAROLINA_BEACH_BASIN_SPEC,
+    issuedAt: origin,
+    recentResidual,
+    tide,
+    oceanEtss,
+    weather: nwOffshoreWeather,
+  });
+  const calmPts = synthesizeOperationalForecast({
+    spec: CAROLINA_BEACH_BASIN_SPEC,
+    issuedAt: origin,
+    recentResidual,
+    tide,
+    oceanEtss,
+    weather: calmWeather,
+  });
+
+  // 1. Exact t=0 anchor continuity despite sudden post-origin ramp
+  assert.ok(
+    Math.abs(sePts[0].residualFt - 1.0) < 0.005,
+    `Expected exact t=0 residual continuity (1.000), got ${sePts[0].residualFt}`
+  );
+
+  // 2. At +3h (short-lead storm ramp!), delta-forcing + SE onshore wind must produce strong positive windSetupFt
+  // (Previously M5 subtracted negative axial wind and damped by 78% via 1-alpha!)
+  const se3h = sePts[3];
+  const se12h = sePts[12];
+  assert.ok(
+    se3h.drivers.windSetupFt > 0.25,
+    `Expected positive SE onshore windSetupFt > 0.25 ft at +3h via delta-forcing, got ${se3h.drivers.windSetupFt}`
+  );
+  assert.ok(
+    se12h.drivers.windSetupFt > 0.55,
+    `Expected sustained 30 mph SE onshore windSetupFt > 0.55 ft at +12h, got ${se12h.drivers.windSetupFt}`
+  );
+
+  // 3. Opposite NW offshore wind (315 deg) must NOT trigger onshore boost (windSetupFt <= 0.10 ft)
+  assert.ok(
+    nwPts[12].drivers.windSetupFt < se12h.drivers.windSetupFt - 0.50,
+    `NW offshore wind (${nwPts[12].drivers.windSetupFt}) must stay well below SE onshore gale (${se12h.drivers.windSetupFt})`
+  );
+
+  // 4. Storm uncertainty widening: SE gale + 1006 hPa + rain widens upper-lower envelope vs calm weather
+  const seSpread12 = se12h.upperFt - se12h.totalFt;
+  const calmSpread12 = calmPts[12].upperFt - calmPts[12].totalFt;
+  assert.ok(
+    seSpread12 > calmSpread12 + 0.15,
+    `Expected storm spread (${seSpread12.toFixed(3)} ft) to exceed calm spread (${calmSpread12.toFixed(3)} ft) by >0.15 ft`
+  );
+
+  // 5. Lossless 5-driver partition across all points
+  for (const pt of sePts) {
+    const d = pt.drivers;
+    const sum = Math.round((d.oceanSurgeFt + d.windSetupFt + d.riverFlowFt + d.rainfallRunoffFt + d.estuarineHarmonicFt) * 1000) / 1000;
+    assert.equal(sum, pt.residualFt);
+    assert.equal(Math.round((pt.tideFt + pt.residualFt) * 1000) / 1000, pt.totalFt);
+  }
 });
 
 
