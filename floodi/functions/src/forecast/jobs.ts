@@ -5,7 +5,7 @@ import { onRequest } from 'firebase-functions/v2/https';
 import { recordJobOutcome, safeError } from '../utils/observability';
 import { FORECAST_TIDE_DAYS, points, SITE, weatherForecast } from './sources';
 import { fetchFimanData } from '../etl/fiman';
-import { fetchNoaaPredictions } from '../etl/noaa';
+import { fetchNoaaObserved, fetchNoaaPredictions } from '../etl/noaa';
 import { residuals, WaterPoint } from './water';
 import { encodeJsonResponse } from '../utils/jsonResponse';
 import { ChallengerOutlookDocument, runTimesFmChallenger } from './challenger';
@@ -59,11 +59,21 @@ export const refreshResidualHistory = onSchedule(
 async function fetchOperationalInputs(now: Date, lookbackHours = 72) {
   const start = new Date(+now - lookbackHours * 3600_000);
   const end = new Date(+now + FORECAST_TIDE_DAYS * 24 * 3600_000);
+  const upstreamStart = new Date(+now - 6 * 3600_000);
   let weatherDegraded = false;
 
-  const [sensor, rawTide, forecastWeather] = await Promise.all([
+  const [sensor, rawTide, upstreamObs, forecastWeather] = await Promise.all([
     fetchFimanData(SITE.retrievalPlatform, start, now, SITE.offsetFt),
     fetchNoaaPredictions(SITE.tideStation, new Date(+start - 2 * 3600_000), end),
+    fetchNoaaObserved(SITE.tideStation, upstreamStart, now).catch(error => {
+      logger.warn('Upstream NOAA observed water levels unavailable; proceeding without upstream wave assimilation', {
+        event: 'upstream_noaa_obs_failed',
+        provider: 'noaa',
+        station: SITE.tideStation,
+        error: safeError(error),
+      });
+      return {} as Record<string, number>;
+    }),
     weatherForecast().catch(error => {
       weatherDegraded = true;
       logger.warn('Open-Meteo weather unavailable; Basin Physics continues with NOAA ETSS + Harmonics', {
@@ -75,7 +85,8 @@ async function fetchOperationalInputs(now: Date, lookbackHours = 72) {
     }),
   ]);
 
-  const tide: WaterPoint[] = points(rawTide).map(p => ({
+  const rawTidePoints = points(rawTide);
+  const tide: WaterPoint[] = rawTidePoints.map(p => ({
     ...p,
     t: new Date(+p.t + SITE.phaseMinutes * 60_000),
   }));
@@ -86,9 +97,17 @@ async function fetchOperationalInputs(now: Date, lookbackHours = 72) {
   };
   const recentResidual = residuals(points(sensor.waterLevels), tide, reference, reference);
 
+  const upstreamRef = {
+    station: SITE.tideStation,
+    datum: SITE.datum,
+    units: SITE.units,
+  };
+  const upstreamOceanResidual = residuals(points(upstreamObs), rawTidePoints, upstreamRef, upstreamRef);
+
   return {
     tide,
     recentResidual,
+    upstreamOceanResidual,
     forecastWeather,
     weatherDegraded,
   };
@@ -122,7 +141,7 @@ export const generateFloodOutlook = onSchedule(
 
     let stage = 'sources';
     try {
-      const { tide, recentResidual, forecastWeather, weatherDegraded } = await fetchOperationalInputs(now, 72);
+      const { tide, recentResidual, upstreamOceanResidual, forecastWeather, weatherDegraded } = await fetchOperationalInputs(now, 72);
       const issuedAt = new Date();
 
       stage = 'forecast';
@@ -133,6 +152,7 @@ export const generateFloodOutlook = onSchedule(
         issuedAt,
         recentResidual,
         tide,
+        upstreamOceanResidual,
         forecastWeather,
         horizonSteps: 144,
         extendFullTideHorizon: true,
@@ -261,7 +281,7 @@ export const floodChallenger = onRequest(
         data.points.length < 100) && targetSiteId === SITE.id
       ) {
         const now = new Date();
-        const { tide, recentResidual, forecastWeather } = await fetchOperationalInputs(now, 48);
+        const { tide, recentResidual, upstreamOceanResidual, forecastWeather } = await fetchOperationalInputs(now, 48);
         const generated = await runTimesFmChallenger({
           db,
           siteId: SITE.id,
@@ -269,6 +289,7 @@ export const floodChallenger = onRequest(
           issuedAt: now,
           recentResidual,
           tide,
+          upstreamOceanResidual,
           forecastWeather,
           horizonSteps: 144,
           extendFullTideHorizon: true,

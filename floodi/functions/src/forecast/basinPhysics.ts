@@ -76,6 +76,16 @@ export interface BasinPhysicsSpec {
    */
   useDeltaDriverForcing?: boolean;
   /**
+   * Gain applied to the live 2-hour incoming open-ocean surge wave observed at the upstream NOAA ocean gauge
+   * (e.g. Wrightsville Beach 8658163, ~60 minutes upstream of Carolina Beach Yacht Basin).
+   * Symmetric, zero-mean in calm conditions, and bounded to [-0.6, +1.0] ft delta.
+   */
+  upstreamWaveGain?: number;
+  /** Inlet arrival e-folding timescale (hours) for upstream ocean surge wave propagation (default 0.8h) */
+  upstreamWaveArrivalTauHours?: number;
+  /** Basin hydraulic decay e-folding timescale (hours) for upstream ocean surge wave persistence (default 3.75h) */
+  upstreamWaveDecayTauHours?: number;
+  /**
    * Shallow-water wave celerity tide-surge phase coupling (minutes advance per foot of positive subtidal surge).
    * Zero for open-coast, wind-lagoon, or sites where empirical crest timing already matches phase-aligned tables.
    */
@@ -107,6 +117,9 @@ export const CAROLINA_BEACH_BASIN_SPEC: BasinPhysicsSpec = {
   localDirectOnshoreWindWeightFt: 0.25, // Positive-only SE onshore wind setup compensating for coarse ETSS under-prediction
   suppressNegativeAxialWhenOnshore: true, // Never subtract negative NNE axial wind during SE/SSE onshore gales
   useDeltaDriverForcing: true,    // Pass incoming 3h-6h wind/rain/river storm ramps through without (1 - alpha) damping
+  upstreamWaveGain: 0.50,         // Propagate live 2h Wrightsville (8658163) open-ocean surge wave arriving ~60m ahead of CB
+  upstreamWaveArrivalTauHours: 0.8,
+  upstreamWaveDecayTauHours: 3.75,
   extendedAxialWindWeightFt: 0.95,// Full NNE wind setup for Days 5-16 beyond 102h ETSS window
   extendedOnshoreWindWeightFt: 0.24,
   inverseBarometerWeightFtPer10Hpa: 0.30,
@@ -261,6 +274,7 @@ export interface BasinWeatherSample {
   t: Date | string | number;
   windSpeedMph?: number;
   windDirectionDeg?: number;
+  windGustMph?: number;
   pressureHpa?: number;
   precipIn?: number;
 }
@@ -281,6 +295,8 @@ export interface SynthesizedForecastPoint {
   upperFt: number;
   windSpeedMph?: number;
   windDirectionDeg?: number;
+  windGustMph?: number;
+  pressureHpa?: number;
   precipIn?: number;
   drivers: SurgeDriversBreakdown;
 }
@@ -540,10 +556,63 @@ export interface SynthesizeOperationalForecastInput {
   usgsStageFt?: TimeValueSample[];
   /** Past + future hourly weather telemetry (windSpeedMph, windDirectionDeg, pressureHpa, precipIn) */
   weather?: BasinWeatherSample[];
+  /** Optional recent (last 4-6h) live open-ocean observed-minus-astro surge from an upstream NOAA gauge (e.g. Wrightsville 8658163) */
+  upstreamOceanResidual?: TimeValueSample[];
   /** Optional de-harmonized subtidal AI predictions from TimesFM-3 (30-min or hourly steps) */
   timesFmSubtidal?: TimeValueSample[];
   /** Optional TimesFM quantile half-spreads (uncertainty ft) */
   timesFmSpread?: TimeValueSample[];
+}
+
+export interface UpstreamOceanWaveSummary {
+  /** Causal 30-min trailing mean open-ocean surge at origin (ft) */
+  latestFt: number;
+  /** Bounded 2-hour incoming open-ocean surge ramp [latest - 2h prior], clamped to [-0.6, +1.0] ft */
+  delta2hFt: number;
+}
+
+/**
+ * Extracts the causal 2-hour incoming open-ocean surge wave ramp from an upstream NOAA gauge
+ * (e.g. Wrightsville Beach 8658163, ~60 minutes upstream of Carolina Beach Yacht Basin).
+ * Uses 30-minute trailing windows to filter 6-minute wave chop with zero future lookahead
+ * and returns null if telemetry is missing, stale (>45 min old), or lacks a 2-hour prior baseline.
+ */
+export function computeUpstreamOceanWaveDelta(
+  samples: TimeValueSample[],
+  originMs: number
+): UpstreamOceanWaveSummary | null {
+  if (!Number.isFinite(originMs) || !samples || !samples.length) return null;
+  const sorted = toSortedMsSeries(samples).filter(
+    p => p.tMs <= originMs + 60_000 && Math.abs(p.v) < 25
+  );
+  if (sorted.length < 2) return null;
+
+  const newest = sorted[sorted.length - 1];
+  if (originMs - newest.tMs > 45 * 60_000) return null;
+
+  const trailingMeanInWindow = (endMs: number, winMs: number): number | null => {
+    let sum = 0;
+    let count = 0;
+    for (const p of sorted) {
+      if (p.tMs >= endMs - winMs && p.tMs <= endMs + 60_000) {
+        sum += p.v;
+        count++;
+      }
+    }
+    return count > 0 ? sum / count : null;
+  };
+
+  const latestFt = trailingMeanInWindow(originMs, 30 * 60_000) ?? newest.v;
+  const twoHoursAgoMs = originMs - 2 * 3600_000;
+  const priorFt =
+    trailingMeanInWindow(twoHoursAgoMs, 30 * 60_000) ??
+    linearInterpMs(sorted, twoHoursAgoMs, 45 * 60_000);
+  if (priorFt === null || !Number.isFinite(priorFt)) return null;
+
+  const rawDelta = latestFt - priorFt;
+  const delta2hFt = Math.max(-0.6, Math.min(1.0, rawDelta));
+  const r3 = (x: number) => Math.round(x * 1000) / 1000;
+  return { latestFt: r3(latestFt), delta2hFt: r3(delta2hFt) };
 }
 
 /**
@@ -618,6 +687,7 @@ export function synthesizeOperationalForecast(
       tMs: new Date(w.t).getTime(),
       wSpd: typeof w.windSpeedMph === 'number' && Number.isFinite(w.windSpeedMph) ? Math.max(0, w.windSpeedMph) : undefined,
       wDir: typeof w.windDirectionDeg === 'number' && Number.isFinite(w.windDirectionDeg) ? w.windDirectionDeg : undefined,
+      wGust: typeof w.windGustMph === 'number' && Number.isFinite(w.windGustMph) ? Math.max(0, w.windGustMph) : undefined,
       press: typeof w.pressureHpa === 'number' && Number.isFinite(w.pressureHpa) ? w.pressureHpa : undefined,
       precip: typeof w.precipIn === 'number' && Number.isFinite(w.precipIn) ? Math.max(0, w.precipIn) : 0,
     }))
@@ -628,6 +698,16 @@ export function synthesizeOperationalForecast(
   const localDirectOnshoreWeight = spec.localDirectOnshoreWindWeightFt ?? 0;
   const suppressNegAxialWhenOnshore = Boolean(spec.suppressNegativeAxialWhenOnshore);
   const useDeltaDriverForcing = Boolean(spec.useDeltaDriverForcing);
+  const upstreamWaveGain =
+    typeof spec.upstreamWaveGain === 'number' && Number.isFinite(spec.upstreamWaveGain)
+      ? Math.max(0, spec.upstreamWaveGain)
+      : 0;
+  const upstreamArrivalTauH = Math.max(0.25, spec.upstreamWaveArrivalTauHours ?? 0.8);
+  const upstreamDecayTauH = Math.max(0.5, spec.upstreamWaveDecayTauHours ?? 3.75);
+  const upstreamWave =
+    upstreamWaveGain > 0
+      ? computeUpstreamOceanWaveDelta(input.upstreamOceanResidual ?? [], originMs)
+      : null;
 
   const directOnshoreStress = (wSpd: number, wDir: number, bearing: number): number => {
     // Focused ±60° onshore lobe: cos(d - bearing) > 0.5 (active 070°-190° for 130° SE, strictly 0 at 205° SSW blowout)
@@ -794,7 +874,15 @@ export function synthesizeOperationalForecast(
           ? (1 - tfmWeight) * baseOceanTarget + tfmWeight * tfmVal
           : baseOceanTarget;
 
-      oceanComponentFt = blendedOceanTarget + (sOriginEff - blendedOceanTarget) * alpha;
+      const upstreamWaveFt =
+        upstreamWave !== null && dtHours > 0
+          ? upstreamWaveGain *
+            upstreamWave.delta2hFt *
+            (1 - Math.exp(-dtHours / upstreamArrivalTauH)) *
+            Math.exp(-dtHours / upstreamDecayTauH)
+          : 0;
+
+      oceanComponentFt = blendedOceanTarget + (sOriginEff - blendedOceanTarget) * alpha + upstreamWaveFt;
       windComponentFt = dWind;
       riverComponentFt = dRiver;
       rainComponentFt = dRain;
@@ -892,6 +980,8 @@ export function synthesizeOperationalForecast(
       upperFt: r3(totalFt + spread),
       ...(wStats.nearest?.wSpd !== undefined ? { windSpeedMph: Math.round(wStats.nearest.wSpd * 10) / 10 } : {}),
       ...(wStats.nearest?.wDir !== undefined ? { windDirectionDeg: Math.round(wStats.nearest.wDir) } : {}),
+      ...(wStats.nearest?.wGust !== undefined ? { windGustMph: Math.round(wStats.nearest.wGust * 10) / 10 } : {}),
+      ...(wStats.nearest?.press !== undefined ? { pressureHpa: Math.round(wStats.nearest.press * 10) / 10 } : {}),
       ...(wStats.nearest ? { precipIn: Math.round(wStats.nearest.precip * 100) / 100 } : {}),
       drivers: {
         oceanSurgeFt: dOcean,

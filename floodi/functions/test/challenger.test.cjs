@@ -519,5 +519,90 @@ test('usgsRiver cache fallback uses fresh (<6h) reading on live timeout and reje
   }
 });
 
+test('runTimesFmChallenger records upstream Wrightsville ocean wave telemetry and ML weather fields', async () => {
+  const db = createMockFirestore();
+  const issuedAt = new Date('2026-12-14T15:00:00Z');
+  const recentResidual = Array.from({ length: 97 }, (_, i) => ({
+    t: new Date(issuedAt.getTime() - (96 - i) * 30 * 60_000),
+    v: 1.2,
+  }));
+  const tide = Array.from({ length: 49 }, (_, i) => ({
+    t: new Date(issuedAt.getTime() + i * 30 * 60_000),
+    v: 3.5,
+  }));
+  const upstreamOceanResidual = [
+    { t: new Date(issuedAt.getTime() - 126 * 60_000), v: 1.15 },
+    { t: new Date(issuedAt.getTime() - 120 * 60_000), v: 1.25 },
+    { t: new Date(issuedAt.getTime() - 12 * 60_000), v: 2.05 },
+    { t: new Date(issuedAt.getTime() - 6 * 60_000), v: 2.15 },
+  ];
+  const mockNoaa = async () => ({
+    station: '8658163',
+    stationName: 'Wrightsville Beach, NC (ncwrit)',
+    retrievedAt: issuedAt.toISOString(),
+    points: Array.from({ length: 49 }, (_, h) => ({
+      t: new Date(issuedAt.getTime() + h * 3600_000).toISOString(),
+      surgeFt: 1.1,
+      tideFt: 3.5,
+      totalFt: 4.6,
+      anomalyFt: 0,
+    })),
+  });
+  const forecastWeather = [
+    { t: issuedAt, windSpeedMph: 22, windDirectionDeg: 135, gust: 36.2, pressure: 1002.4, precip: 0.35 },
+    { t: new Date(issuedAt.getTime() + 2 * 3600_000), windSpeedMph: 24, windDirectionDeg: 135, gust: 41.5, pressure: 1001.1, precip: 0.5 },
+  ];
+  const mockClient = {
+    async forecast(req) {
+      return { engine: 'timesfm-3', mean: Array(req.horizon).fill(1.2) };
+    },
+  };
+
+  const doc = await runTimesFmChallenger({
+    db,
+    siteId: 'carolina-beach',
+    thresholdFt: 5.6,
+    issuedAt,
+    recentResidual,
+    tide,
+    upstreamOceanResidual,
+    forecastWeather,
+    timesfmClient: mockClient,
+    noaaForecastProvider: mockNoaa,
+  });
+
+  assert.ok(doc);
+  assert.equal(doc.covariatesUsed.includes('upstream_ocean_gauge_8658163'), true);
+  assert.equal(doc.metadata.upstreamOceanSurgeFt, 2.1);
+  assert.equal(doc.metadata.upstreamOceanDelta2hFt, 0.9);
+  assert.equal(doc.points[3].windGustMph, 41.5);
+  assert.equal(doc.points[3].pressureHpa, 1001.1);
+
+  // Without upstream observations (identical weather & ETSS), metadata records null and covariate is omitted cleanly
+  const docNoUpstream = await runTimesFmChallenger({
+    db,
+    siteId: 'carolina-beach',
+    thresholdFt: 5.6,
+    issuedAt,
+    recentResidual,
+    tide,
+    forecastWeather,
+    timesfmClient: mockClient,
+    noaaForecastProvider: mockNoaa,
+  });
+  assert.ok(docNoUpstream);
+  assert.equal(docNoUpstream.covariatesUsed.includes('upstream_ocean_gauge_8658163'), false);
+  assert.equal(docNoUpstream.metadata.upstreamOceanSurgeFt, null);
+  assert.equal(docNoUpstream.metadata.upstreamOceanDelta2hFt, null);
+  // Upstream rising wave (+0.90 ft over 2h) must raise +2h forecast by exact analytical wave delta (~0.242 ft)
+  const expectedWave2h = 0.50 * 0.9 * (1 - Math.exp(-2 / 0.8)) * Math.exp(-2 / 3.75);
+  const actualDelta2h = doc.points[3].totalFt - docNoUpstream.points[3].totalFt;
+  assert.ok(
+    Math.abs(actualDelta2h - expectedWave2h) < 0.01,
+    `Expected +2h upstream boost ~${expectedWave2h.toFixed(3)} ft, got ${actualDelta2h.toFixed(3)} ft`
+  );
+});
+
+
 
 

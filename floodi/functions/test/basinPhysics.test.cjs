@@ -813,4 +813,157 @@ test('M6 SE onshore gale produces positive wind setup, delta-forces 3h ramps, wi
   }
 });
 
+test('computeUpstreamOceanWaveDelta enforces causality, staleness, sentinel filtering, and clamping', () => {
+  const { computeUpstreamOceanWaveDelta } = require('../lib/forecast/basinPhysics');
+  const originMs = Date.parse('2026-12-14T15:00:00Z');
+
+  // 1. Degenerate & missing cases -> null
+  assert.equal(computeUpstreamOceanWaveDelta([], originMs), null);
+  assert.equal(computeUpstreamOceanWaveDelta([{ t: originMs, v: 1.5 }], originMs), null);
+  assert.equal(computeUpstreamOceanWaveDelta([], Number.NaN), null);
+
+  // 2. Stale observations (>45 min old) -> null
+  const stale = [
+    { t: originMs - 3 * 3600_000, v: 1.0 },
+    { t: originMs - 60 * 60_000, v: 1.8 },
+  ];
+  assert.equal(computeUpstreamOceanWaveDelta(stale, originMs), null);
+
+  // 3. Missing 2-hour prior baseline -> null
+  const recentOnly = [
+    { t: originMs - 20 * 60_000, v: 1.5 },
+    { t: originMs - 6 * 60_000, v: 1.9 },
+  ];
+  assert.equal(computeUpstreamOceanWaveDelta(recentOnly, originMs), null);
+
+  // 4. Causal calculation ignores future lookahead points & 99.9 sentinel values
+  const validWithLookaheadAndSentinel = [
+    { t: originMs - 144 * 60_000, v: 1.1 },
+    { t: originMs - 132 * 60_000, v: 1.2 },
+    { t: originMs - 120 * 60_000, v: 1.3 }, // 30m trailing mean at -2h = 1.20
+    { t: originMs - 24 * 60_000, v: 2.0 },
+    { t: originMs - 12 * 60_000, v: 99.9 }, // sentinel must be filtered out
+    { t: originMs - 6 * 60_000, v: 2.2 },  // 30m trailing mean at 0h = 2.10
+    { t: originMs + 10 * 60_000, v: 9.5 }, // future point must be strictly ignored
+  ];
+  const res = computeUpstreamOceanWaveDelta(validWithLookaheadAndSentinel, originMs);
+  assert.ok(res);
+  assert.equal(res.latestFt, 2.1);
+  assert.equal(res.delta2hFt, 0.9); // 2.1 - 1.2 = +0.90 ft
+
+  // 5. Extreme positive and negative jumps are strictly clamped to [-0.6, +1.0] ft
+  const extremePos = [
+    { t: originMs - 120 * 60_000, v: 0.5 },
+    { t: originMs - 6 * 60_000, v: 3.5 },
+  ];
+  assert.equal(computeUpstreamOceanWaveDelta(extremePos, originMs).delta2hFt, 1.0);
+
+  const extremeNeg = [
+    { t: originMs - 120 * 60_000, v: 2.5 },
+    { t: originMs - 6 * 60_000, v: 0.5 },
+  ];
+  assert.equal(computeUpstreamOceanWaveDelta(extremeNeg, originMs).delta2hFt, -0.6);
+});
+
+test('M7 upstream ocean gauge assimilation propagates live Wrightsville wave into 1h-6h CB forecasts cleanly', () => {
+  const origin = new Date('2026-12-14T15:00:00Z');
+  const recentResidual = Array.from({ length: 97 }, (_, i) => ({
+    t: new Date(origin.getTime() - (96 - i) * 30 * 60_000),
+    v: 1.2,
+  }));
+  const tide = Array.from({ length: 25 }, (_, h) => ({
+    t: new Date(origin.getTime() + h * 3600_000),
+    v: 4.0,
+  }));
+  const oceanEtss = Array.from({ length: 30 }, (_, h) => ({
+    t: new Date(origin.getTime() + h * 3600_000),
+    v: 1.1,
+  }));
+  const weather = Array.from({ length: 25 }, (_, h) => ({
+    t: new Date(origin.getTime() + h * 3600_000),
+    windSpeedMph: 14,
+    windDirectionDeg: 130,
+    windGustMph: 24.4,
+    pressureHpa: 1004.6,
+    precipIn: 0.1,
+  }));
+
+  // Rising upstream ocean wave: Wrightsville surged +0.80 ft over the last 2 hours (1.20 -> 2.00 ft)
+  const risingUpstream = [
+    { t: new Date(origin.getTime() - 135 * 60_000), v: 1.2 },
+    { t: new Date(origin.getTime() - 120 * 60_000), v: 1.2 },
+    { t: new Date(origin.getTime() - 18 * 60_000), v: 2.0 },
+    { t: new Date(origin.getTime() - 6 * 60_000), v: 2.0 },
+  ];
+  // Falling upstream ocean wave: Wrightsville dropped -0.50 ft over the last 2 hours (1.70 -> 1.20 ft)
+  const fallingUpstream = [
+    { t: new Date(origin.getTime() - 135 * 60_000), v: 1.7 },
+    { t: new Date(origin.getTime() - 120 * 60_000), v: 1.7 },
+    { t: new Date(origin.getTime() - 18 * 60_000), v: 1.2 },
+    { t: new Date(origin.getTime() - 6 * 60_000), v: 1.2 },
+  ];
+
+  const basePts = synthesizeOperationalForecast({
+    spec: CAROLINA_BEACH_BASIN_SPEC,
+    issuedAt: origin,
+    recentResidual,
+    tide,
+    oceanEtss,
+    weather,
+  });
+  const risingPts = synthesizeOperationalForecast({
+    spec: CAROLINA_BEACH_BASIN_SPEC,
+    issuedAt: origin,
+    recentResidual,
+    tide,
+    oceanEtss,
+    weather,
+    upstreamOceanResidual: risingUpstream,
+  });
+  const fallingPts = synthesizeOperationalForecast({
+    spec: CAROLINA_BEACH_BASIN_SPEC,
+    issuedAt: origin,
+    recentResidual,
+    tide,
+    oceanEtss,
+    weather,
+    upstreamOceanResidual: fallingUpstream,
+  });
+
+  // 1. Exact t=0 continuity: upstream wave adjustment must be strictly 0 at dt = 0
+  assert.equal(risingPts[0].totalFt, basePts[0].totalFt);
+  assert.equal(fallingPts[0].totalFt, basePts[0].totalFt);
+
+  // 2. At +2h (peak arrival window): exact analytical delta = 0.50 * 0.80 * (1 - exp(-2/0.8)) * exp(-2/3.75)
+  const expectedDelta2h = 0.50 * 0.80 * (1 - Math.exp(-2 / 0.8)) * Math.exp(-2 / 3.75);
+  const actualRisingDelta2h = risingPts[2].drivers.oceanSurgeFt - basePts[2].drivers.oceanSurgeFt;
+  assert.ok(
+    Math.abs(actualRisingDelta2h - expectedDelta2h) < 0.005,
+    `Expected +2h oceanSurgeFt boost ${expectedDelta2h.toFixed(3)} ft, got ${actualRisingDelta2h.toFixed(3)} ft`
+  );
+  assert.ok(risingPts[2].totalFt > basePts[2].totalFt + 0.18);
+
+  // 3. Falling wave lowers +2h forecast symmetrically
+  const expectedFall2h = 0.50 * -0.50 * (1 - Math.exp(-2 / 0.8)) * Math.exp(-2 / 3.75);
+  const actualFallDelta2h = fallingPts[2].drivers.oceanSurgeFt - basePts[2].drivers.oceanSurgeFt;
+  assert.ok(
+    Math.abs(actualFallDelta2h - expectedFall2h) < 0.005,
+    `Expected +2h oceanSurgeFt drop ${expectedFall2h.toFixed(3)} ft, got ${actualFallDelta2h.toFixed(3)} ft`
+  );
+
+  // 4. By +24h, upstream wave has decayed to < 0.005 ft (zero long-horizon distortion)
+  assert.ok(Math.abs(risingPts[24].totalFt - basePts[24].totalFt) < 0.005);
+
+  // 5. ML-ready weather fields (pressureHpa, windGustMph) and lossless driver sum are preserved
+  assert.equal(risingPts[2].pressureHpa, 1004.6);
+  assert.equal(risingPts[2].windGustMph, 24.4);
+  for (const pt of risingPts) {
+    const d = pt.drivers;
+    const sum = Math.round((d.oceanSurgeFt + d.windSetupFt + d.riverFlowFt + d.rainfallRunoffFt + d.estuarineHarmonicFt) * 1000) / 1000;
+    assert.equal(sum, pt.residualFt);
+    assert.equal(Math.round((pt.tideFt + pt.residualFt) * 1000) / 1000, pt.totalFt);
+  }
+});
+
+
 

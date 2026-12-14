@@ -22,6 +22,7 @@ import {
   CoastalRegime,
   SurgeDriversBreakdown,
   BasinWeatherSample,
+  computeUpstreamOceanWaveDelta,
   fitBasinHarmonics,
   synthesizeOperationalForecast,
 } from './basinPhysics';
@@ -37,6 +38,8 @@ export interface ChallengerPoint {
   upperFt?: number;   // 90th percentile bound
   windSpeedMph?: number;
   windDirectionDeg?: number;
+  windGustMph?: number;
+  pressureHpa?: number;
   precipIn?: number;
   drivers?: SurgeDriversBreakdown;
 }
@@ -69,6 +72,8 @@ export interface ChallengerOutlookDocument {
     noaaSurgeAvailable: boolean;
     riverSurgeAvailable?: boolean;
     usgsDischargeCfs?: number | null;
+    upstreamOceanSurgeFt?: number | null;
+    upstreamOceanDelta2hFt?: number | null;
     weatherAvailable?: boolean;
     retrievedAt: string;
   };
@@ -81,6 +86,8 @@ export interface ChallengerWeatherInput {
   windSpeed?: number;
   windDirectionDeg?: number;
   windDirection?: number;
+  windGustMph?: number;
+  gust?: number;
   surfacePressureHpa?: number;
   pressure?: number;
   precipIn?: number;
@@ -94,6 +101,8 @@ export interface ChallengerRunOptions {
   issuedAt: Date;
   recentResidual: WaterPoint[];
   tide: WaterPoint[];
+  /** Optional recent live open-ocean surge residual from upstream NOAA gauge (e.g. Wrightsville 8658163) */
+  upstreamOceanResidual?: WaterPoint[];
   forecastWeather?: ChallengerWeatherInput[];
   horizonSteps?: number; // defaults to 48 (24 hours at 30-min steps) for TimesFM inference
   /** When true, synthesizes the full future astronomical tide horizon (up to 21 days at 30-min steps) */
@@ -159,6 +168,7 @@ function normalizeWeatherSamples(inputs: ChallengerWeatherInput[]): BasinWeather
       t: new Date(tMs),
       windSpeedMph: w.windSpeedMph ?? w.windSpeed,
       windDirectionDeg: w.windDirectionDeg ?? w.windDirection,
+      windGustMph: w.windGustMph ?? w.gust,
       pressureHpa: w.surfacePressureHpa ?? w.pressure,
       precipIn: w.precipIn ?? w.precip,
     });
@@ -182,6 +192,7 @@ export async function runTimesFmChallenger(
     issuedAt,
     recentResidual,
     tide,
+    upstreamOceanResidual = [],
     forecastWeather = [],
     horizonSteps = 48,
     extendFullTideHorizon = false,
@@ -305,9 +316,12 @@ export async function runTimesFmChallenger(
       futurePrecip.push(Math.round(precipVal * 100) / 100);
     }
 
+    const upstreamWave = computeUpstreamOceanWaveDelta(upstreamOceanResidual, originMs);
+
     // 4. Request TimesFM subtidal prediction
     const covariatesUsed = ['astronomical_tide', 'estuarine_harmonics_m2_s1_m4'];
     if (noaaSurge && noaaPoints.length > 0) covariatesUsed.push('noaa_etss_surge');
+    if (upstreamWave !== null) covariatesUsed.push('upstream_ocean_gauge_8658163');
     if (riverSurge && riverPoints.length > 0) covariatesUsed.push('cape_fear_river_etss_head');
     if (usgsTelemetry && usgsTelemetry.points.length > 0) covariatesUsed.push('usgs_lock1_discharge');
     if (weatherWind.length > 0) covariatesUsed.push('surface_wind_speed');
@@ -404,6 +418,7 @@ export async function runTimesFmChallenger(
       usgsDischargeCfs: usgsDischargeSeries,
       usgsStageFt: usgsStageSeries,
       weather: normalizedWeather,
+      upstreamOceanResidual,
       timesFmSubtidal,
       timesFmSpread,
     });
@@ -419,6 +434,8 @@ export async function runTimesFmChallenger(
       upperFt: pt.upperFt,
       ...(pt.windSpeedMph !== undefined ? { windSpeedMph: pt.windSpeedMph } : {}),
       ...(pt.windDirectionDeg !== undefined ? { windDirectionDeg: pt.windDirectionDeg } : {}),
+      ...(pt.windGustMph !== undefined ? { windGustMph: pt.windGustMph } : {}),
+      ...(pt.pressureHpa !== undefined ? { pressureHpa: pt.pressureHpa } : {}),
       ...(pt.precipIn !== undefined ? { precipIn: pt.precipIn } : {}),
       drivers: pt.drivers,
     }));
@@ -474,6 +491,8 @@ export async function runTimesFmChallenger(
         noaaSurgeAvailable: !!(noaaSurge && noaaPoints.length > 0),
         riverSurgeAvailable: !!(riverSurge && riverPoints.length > 0),
         usgsDischargeCfs: usgsTelemetry?.latestDischargeCfs ?? null,
+        upstreamOceanSurgeFt: upstreamWave?.latestFt ?? null,
+        upstreamOceanDelta2hFt: upstreamWave?.delta2hFt ?? null,
         weatherAvailable: normalizedWeather.length > 0,
         retrievedAt: new Date().toISOString(),
       },
