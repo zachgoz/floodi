@@ -12,6 +12,7 @@ import type { ChallengerOutlookDocument, ChallengerPoint } from 'src/components/
 import type { LocationConfig } from 'src/components/Tab2/types';
 import {
   getAnnualLunarEvents,
+  getLunarEventsWithBuffer,
   getMoonPhaseForDate,
   toEtDateKey,
   type DailyMoonInfo,
@@ -55,20 +56,26 @@ export interface CalendarDayModel {
   lowTides: HiLoTideEvent[];
   maxAstroHighFt: number | null;
   maxAstroHighAtIso: string | null;
+  minAstroLowFt: number | null;
   moon: DailyMoonInfo;
+  /** True for Perigean Spring Tide windows matching NC King Tides / Sunny Day Flooding orange tier */
   isKingTide: boolean;
-  /** Seasonal sunny-day risk label for days beyond the 21-day forecast window */
-  seasonalRisk: 'king_tide' | 'elevated' | 'normal';
+  /** True for elevated spring/seasonal tides matching NC King Tides / Sunny Day Flooding blue tier */
+  isHigherLowerWater: boolean;
+  /** Seasonal sunny-day risk label aligned with NC King Tides 2-tier astronomical classification */
+  seasonalRisk: 'king_tide' | 'higher_lower' | 'normal';
   /** Live FloodCast impact overlay when covered by the active 21-day forecast */
   forecast: DayForecastOverlay | null;
   /** Unified headline peak ft (live predicted peak when available, otherwise astro high tide) */
   displayPeakFt: number | null;
   /** Unified visual status for calendar grid badges & sorting */
-  badgeLevel: 'extreme' | 'major' | 'moderate' | 'minor' | 'watch' | 'king_tide' | 'normal';
+  badgeLevel: 'extreme' | 'major' | 'moderate' | 'minor' | 'watch' | 'king_tide' | 'higher_lower' | 'normal';
 }
 
 export interface KingTideWindow {
   id: string;
+  /** 'king_tide' (Orange Perigean Spring), 'higher_lower' (Blue Higher & Lower Water), or 'flood' (storm-driven) */
+  kind: 'king_tide' | 'higher_lower' | 'flood';
   startDateKey: string;
   endDateKey: string;
   dayCount: number;
@@ -86,11 +93,17 @@ export interface AnnualCalendarModel {
   year: number;
   locationId: string;
   kingTideThresholdFt: number;
+  higherLowerThresholdFt: number;
   minorThresholdFt: number;
   daysByKey: Record<string, CalendarDayModel>;
   orderedDays: CalendarDayModel[];
   lunarEvents: LunarEvent[];
+  /** Perigean Spring King Tide windows (plus any active storm flood windows) */
   kingTideWindows: KingTideWindow[];
+  /** Expected Higher & Lower Water event windows (blue tier) */
+  higherLowerWindows: KingTideWindow[];
+  /** Combined chronological list of both King Tide & Higher/Lower Water windows */
+  allHighWaterWindows: KingTideWindow[];
   nextKingTideWindow: KingTideWindow | null;
 }
 
@@ -339,6 +352,7 @@ export function buildAnnualCalendarModel(params: {
   const todayKey = toEtDateKey(nowMs);
   const thresholds = location.thresholds;
 
+  const lunarEventsBuffered = getLunarEventsWithBuffer(year);
   const lunarEvents = getAnnualLunarEvents(year);
 
   // Index Hi/Lo events by ET dateKey
@@ -352,7 +366,9 @@ export function buildAnnualCalendarModel(params: {
     bucket.set(ev.dateKey, list);
   }
 
-  // Compute dynamic per-station King Tide astronomical threshold (~top 10% of daily highs)
+  // Dynamic station-agnostic two-tier astronomical thresholds matching NC King Tides / Sunny Day Flooding:
+  //  - King Tide (orange): top ~13% of daily astro highs (p87) during a Perigean Spring Tide alignment (<= 72h gap)
+  //  - Expected Higher & Lower Water (blue): top ~30% of daily astro highs (p70) outside King Tide days
   const dailyMaxHighs: number[] = [];
   for (const list of highsByDay.values()) {
     if (list.length) {
@@ -360,9 +376,17 @@ export function buildAnnualCalendarModel(params: {
     }
   }
   dailyMaxHighs.sort((a, b) => b - a);
-  const p90High = dailyMaxHighs.length >= 30 ? dailyMaxHighs[Math.floor(dailyMaxHighs.length * 0.1)] : thresholds.minor - 0.6;
-  // Cap at minor - 0.55 so sites with very high storm thresholds still detect true astronomical King Tides
-  const kingTideThresholdFt = Math.round(Math.min(thresholds.minor - 0.55, Math.max(thresholds.minor - 0.85, p90High)) * 100) / 100;
+  const annualMaxHigh = dailyMaxHighs.length ? dailyMaxHighs[0] : thresholds.minor;
+  const p87High =
+    dailyMaxHighs.length >= 30
+      ? Math.max(dailyMaxHighs[Math.floor(dailyMaxHighs.length * 0.13)], annualMaxHigh - 0.62)
+      : thresholds.minor - 0.5;
+  const p70High =
+    dailyMaxHighs.length >= 30
+      ? Math.max(dailyMaxHighs[Math.floor(dailyMaxHighs.length * 0.32)], annualMaxHigh - 0.96)
+      : thresholds.minor - 0.82;
+  const kingTideThresholdFt = Math.round(p87High * 100) / 100;
+  const higherLowerThresholdFt = Math.round(Math.min(p70High, kingTideThresholdFt - 0.15) * 100) / 100;
 
   // Index live 21-day challenger points by ET dateKey (only when matching this location!)
   const challengerByDay = new Map<string, Array<{ pt: ChallengerPoint; tMs: number }>>();
@@ -393,22 +417,29 @@ export function buildAnnualCalendarModel(params: {
     const topHigh = highTides.length
       ? highTides.reduce((a, b) => (b.heightFt > a.heightFt ? b : a))
       : null;
+    const minLow = lowTides.length
+      ? lowTides.reduce((a, b) => (b.heightFt < a.heightFt ? b : a))
+      : null;
     const maxAstroHighFt = topHigh ? topHigh.heightFt : null;
     const maxAstroHighAtIso = topHigh ? topHigh.tIso : null;
+    const minAstroLowFt = minLow ? minLow.heightFt : null;
 
-    const moon = getMoonPhaseForDate(dateKey, lunarEvents);
+    const moon = getMoonPhaseForDate(dateKey, lunarEventsBuffered);
 
-    // King Tide flag: either daily astro high >= station King Tide threshold,
-    // OR within a perigean spring tide window and within 0.12 ft of threshold
+    // Tier 1 (Orange): Perigean Spring King Tide (Perigee within 72h of New/Full Moon + astro peak >= p87)
     const isKingTide =
       maxAstroHighFt !== null &&
-      (maxAstroHighFt >= kingTideThresholdFt ||
-        (moon.isPerigeanSpringWindow && maxAstroHighFt >= kingTideThresholdFt - 0.12));
+      moon.isPerigeanSpringWindow &&
+      maxAstroHighFt >= kingTideThresholdFt;
 
-    const seasonalRisk: 'king_tide' | 'elevated' | 'normal' = isKingTide
+    // Tier 2 (Blue): Expected Higher & Lower Water Event (elevated spring/seasonal tides >= p70)
+    const isHigherLowerWater =
+      !isKingTide && maxAstroHighFt !== null && maxAstroHighFt >= higherLowerThresholdFt;
+
+    const seasonalRisk: 'king_tide' | 'higher_lower' | 'normal' = isKingTide
       ? 'king_tide'
-      : maxAstroHighFt !== null && maxAstroHighFt >= kingTideThresholdFt - 0.35
-      ? 'elevated'
+      : isHigherLowerWater
+      ? 'higher_lower'
       : 'normal';
 
     const isToday = dateKey === todayKey;
@@ -449,6 +480,8 @@ export function buildAnnualCalendarModel(params: {
       badgeLevel = forecast.severity;
     } else if (isKingTide) {
       badgeLevel = 'king_tide';
+    } else if (isHigherLowerWater) {
+      badgeLevel = 'higher_lower';
     }
 
     const model: CalendarDayModel = {
@@ -462,8 +495,10 @@ export function buildAnnualCalendarModel(params: {
       lowTides,
       maxAstroHighFt,
       maxAstroHighAtIso,
+      minAstroLowFt,
       moon,
       isKingTide,
+      isHigherLowerWater,
       seasonalRisk,
       forecast,
       displayPeakFt,
@@ -473,78 +508,110 @@ export function buildAnnualCalendarModel(params: {
     orderedDays.push(model);
   }
 
-  // Group contiguous King Tide OR Forecasted Flood days into scannable multi-day windows
-  const kingTideWindows: KingTideWindow[] = [];
-  let currentRun: CalendarDayModel[] = [];
+  // Helper to group contiguous runs of days into scannable multi-day windows
+  const buildWindowsForPredicate = (
+    predicate: (d: CalendarDayModel) => boolean,
+    kind: KingTideWindow['kind']
+  ): KingTideWindow[] => {
+    const windows: KingTideWindow[] = [];
+    let currentRun: CalendarDayModel[] = [];
 
-  const flushRun = () => {
-    if (!currentRun.length) return;
-    const days = currentRun;
-    currentRun = [];
+    const flush = () => {
+      if (!currentRun.length) return;
+      const days = currentRun;
+      currentRun = [];
 
-    const peakAstroDay = days.reduce((a, b) =>
-      (b.maxAstroHighFt ?? -99) > (a.maxAstroHighFt ?? -99) ? b : a
-    );
-    const forecastDays = days.filter(d => d.forecast !== null);
-    const peakForecastFt = forecastDays.length
-      ? Math.max(...forecastDays.map(d => d.forecast!.predictedPeakFt))
-      : null;
+      const peakAstroDay = days.reduce((a, b) =>
+        (b.maxAstroHighFt ?? -99) > (a.maxAstroHighFt ?? -99) ? b : a
+      );
+      const forecastDays = days.filter(d => d.forecast !== null);
+      const peakForecastFt = forecastDays.length
+        ? Math.max(...forecastDays.map(d => d.forecast!.predictedPeakFt))
+        : null;
 
-    let highestSeverity: CalendarFloodSeverity = 'none';
-    for (const d of forecastDays) {
-      if (SEVERITY_RANK[d.forecast!.severity] > SEVERITY_RANK[highestSeverity]) {
-        highestSeverity = d.forecast!.severity;
+      let highestSeverity: CalendarFloodSeverity = 'none';
+      for (const d of forecastDays) {
+        if (SEVERITY_RANK[d.forecast!.severity] > SEVERITY_RANK[highestSeverity]) {
+          highestSeverity = d.forecast!.severity;
+        }
       }
+
+      const startIdx = orderedDays.findIndex(d => d.dateKey === days[0].dateKey);
+      const endIdx = orderedDays.findIndex(d => d.dateKey === days[days.length - 1].dateKey);
+      const nearbySlice = orderedDays.slice(Math.max(0, startIdx - 3), Math.min(orderedDays.length, endIdx + 4));
+      const nearbyEvents = nearbySlice.flatMap(d => d.moon.events);
+      const hasFull = nearbyEvents.some(e => e.type === 'full_moon');
+      const hasNew = nearbyEvents.some(e => e.type === 'new_moon');
+      const hasPerigee = nearbyEvents.some(e => e.type === 'perigee');
+      const hasSuper = nearbyEvents.some(e => e.isSupermoon);
+
+      let lunarAlignmentLabel = kind === 'higher_lower' ? 'Seasonal High-Range Tide' : 'Spring Tide';
+      if (kind === 'king_tide' && hasFull && hasPerigee) {
+        lunarAlignmentLabel = hasSuper ? 'Super Full Moon + Perigee' : 'Full Moon + Perigee';
+      } else if (kind === 'king_tide' && hasNew && hasPerigee) {
+        lunarAlignmentLabel = hasSuper ? 'Super New Moon + Perigee' : 'New Moon + Perigee';
+      } else if (hasFull) {
+        lunarAlignmentLabel = 'Full Moon Spring Tide';
+      } else if (hasNew) {
+        lunarAlignmentLabel = 'New Moon Spring Tide';
+      } else if (hasPerigee) {
+        lunarAlignmentLabel = 'Lunar Perigee Tide';
+      } else if (highestSeverity !== 'none') {
+        lunarAlignmentLabel = 'Coastal Surge Event';
+      }
+
+      windows.push({
+        id: `${kind}_${days[0].dateKey}_${days[days.length - 1].dateKey}`,
+        kind: kind === 'king_tide' && !days.some(d => d.isKingTide) ? 'flood' : kind,
+        startDateKey: days[0].dateKey,
+        endDateKey: days[days.length - 1].dateKey,
+        dayCount: days.length,
+        days,
+        peakAstroFt: peakAstroDay.maxAstroHighFt ?? 0,
+        peakAstroDateKey: peakAstroDay.dateKey,
+        peakForecastFt,
+        highestSeverity,
+        lunarAlignmentLabel,
+        isPast: days[days.length - 1].isPast,
+        hasLiveForecast: forecastDays.length > 0,
+      });
+    };
+
+    for (const d of orderedDays) {
+      if (predicate(d)) currentRun.push(d);
+      else flush();
     }
-
-    // Determine lunar alignment description across the window (checking ±2 days around the window)
-    const startIdx = orderedDays.findIndex(d => d.dateKey === days[0].dateKey);
-    const endIdx = orderedDays.findIndex(d => d.dateKey === days[days.length - 1].dateKey);
-    const nearbySlice = orderedDays.slice(Math.max(0, startIdx - 2), Math.min(orderedDays.length, endIdx + 3));
-    const nearbyEvents = nearbySlice.flatMap(d => d.moon.events);
-    const hasFull = nearbyEvents.some(e => e.type === 'full_moon');
-    const hasNew = nearbyEvents.some(e => e.type === 'new_moon');
-    const hasPerigee = nearbyEvents.some(e => e.type === 'perigee');
-    const hasSuper = nearbyEvents.some(e => e.isSupermoon);
-
-    let lunarAlignmentLabel = 'Spring Tide';
-    if (hasFull && hasPerigee) lunarAlignmentLabel = hasSuper ? 'Super Full Moon + Perigee' : 'Full Moon + Perigee';
-    else if (hasNew && hasPerigee) lunarAlignmentLabel = hasSuper ? 'Super New Moon + Perigee' : 'New Moon + Perigee';
-    else if (hasFull) lunarAlignmentLabel = 'Full Moon Spring Tide';
-    else if (hasNew) lunarAlignmentLabel = 'New Moon Spring Tide';
-    else if (highestSeverity !== 'none') lunarAlignmentLabel = 'Coastal Surge Event';
-
-    kingTideWindows.push({
-      id: `${days[0].dateKey}_${days[days.length - 1].dateKey}`,
-      startDateKey: days[0].dateKey,
-      endDateKey: days[days.length - 1].dateKey,
-      dayCount: days.length,
-      days,
-      peakAstroFt: peakAstroDay.maxAstroHighFt ?? 0,
-      peakAstroDateKey: peakAstroDay.dateKey,
-      peakForecastFt,
-      highestSeverity,
-      lunarAlignmentLabel,
-      isPast: days[days.length - 1].isPast,
-      hasLiveForecast: forecastDays.length > 0,
-    });
+    flush();
+    return windows;
   };
 
-  for (const d of orderedDays) {
-    const isWindowMember =
+  const kingTideWindows = buildWindowsForPredicate(
+    d =>
       d.isKingTide ||
       (d.forecast !== null &&
         (d.forecast.severity === 'minor' ||
           d.forecast.severity === 'moderate' ||
           d.forecast.severity === 'major' ||
-          d.forecast.severity === 'extreme'));
-    if (isWindowMember) {
-      currentRun.push(d);
-    } else {
-      flushRun();
-    }
-  }
-  flushRun();
+          d.forecast.severity === 'extreme')),
+    'king_tide'
+  );
+
+  const higherLowerWindows = buildWindowsForPredicate(
+    d =>
+      d.isHigherLowerWater &&
+      !(
+        d.forecast !== null &&
+        (d.forecast.severity === 'minor' ||
+          d.forecast.severity === 'moderate' ||
+          d.forecast.severity === 'major' ||
+          d.forecast.severity === 'extreme')
+      ),
+    'higher_lower'
+  );
+
+  const allHighWaterWindows = [...kingTideWindows, ...higherLowerWindows].sort((a, b) =>
+    a.startDateKey.localeCompare(b.startDateKey)
+  );
 
   const nextKingTideWindow = kingTideWindows.find(w => !w.isPast) ?? null;
 
@@ -552,11 +619,14 @@ export function buildAnnualCalendarModel(params: {
     year,
     locationId: location.id,
     kingTideThresholdFt,
+    higherLowerThresholdFt,
     minorThresholdFt: thresholds.minor,
     daysByKey,
     orderedDays,
     lunarEvents,
     kingTideWindows,
+    higherLowerWindows,
+    allHighWaterWindows,
     nextKingTideWindow,
   };
 }

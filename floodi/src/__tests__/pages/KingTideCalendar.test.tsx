@@ -42,8 +42,10 @@ function buildYearMockPredictions(year: number) {
       const mm = String(m + 1).padStart(2, '0');
       const dd = String(d).padStart(2, '0');
       let v = 4.2;
-      if (m === 11 && d >= 23 && d <= 26) v = d === 24 ? 5.25 : 5.15;
-      if (m === 0 && d >= 20 && d <= 22) v = 5.12;
+      if (m === 11 && d >= 23 && d <= 26) v = d === 24 ? 5.25 : 5.15; // Christmas 2026 King Tide
+      if (m === 10 && d >= 23 && d <= 26) v = 5.45; // Thanksgiving 2026 King Tide (Nov 24 Full Moon + Nov 25 Perigee)
+      if (m === 9 && d >= 1 && d <= 4) v = 5.50; // Oct 1-4 2027 King Tide
+      if (m === 9 && d >= 15 && d <= 18) v = 4.95; // Higher & Lower Water event
       preds.push({ t: `${year}-${mm}-${dd} 12:00`, v: v.toFixed(3), type: 'H' });
     }
   }

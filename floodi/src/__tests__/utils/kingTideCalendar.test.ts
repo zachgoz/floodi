@@ -228,4 +228,60 @@ describe('kingTideCalendar', () => {
     expect(second).toHaveLength(365);
     expect(fetchSpy).toHaveBeenCalledTimes(1);
   });
+
+  it('matches the official 2027 NC King Tides / Sunny Day Flooding October two-tier classification (Oct 1-4 King Tide; Oct 5, 14-22, 26-31 Higher & Lower Water)', () => {
+    // Exact Oct 2027 Carolina Beach (8658163) daily astronomical highs + realistic 2027 distribution
+    const oct2027Highs: Record<number, number> = {
+      1: 5.74, 2: 5.66, 3: 5.47, 4: 5.23, 5: 4.97, 6: 4.71, 7: 4.48, 8: 4.31, 9: 4.23, 10: 4.24,
+      11: 4.31, 12: 4.40, 13: 4.52, 14: 4.79, 15: 5.01, 16: 5.15, 17: 5.21, 18: 5.20, 19: 5.12, 20: 5.03,
+      21: 4.92, 22: 4.80, 23: 4.71, 24: 4.65, 25: 4.66, 26: 4.89, 27: 5.25, 28: 5.53, 29: 5.67, 30: 5.66, 31: 5.52,
+    };
+    // Build a realistic 365-day 2027 distribution where p87 ≈ 5.12 and p70 ≈ 4.78
+    const rawPreds: Array<{ t: string; v: string; type: string }> = [];
+    for (let m = 0; m < 12; m++) {
+      const dim = new Date(Date.UTC(2027, m + 1, 0)).getUTCDate();
+      for (let d = 1; d <= dim; d++) {
+        const mm = String(m + 1).padStart(2, '0');
+        const dd = String(d).padStart(2, '0');
+        let hVal = 4.35;
+        if (m === 9) {
+          hVal = oct2027Highs[d];
+        } else if (m >= 5 && m <= 8 && d <= 5) {
+          hVal = 5.25; // Jun-Sep perigean peaks (~20 days)
+        } else if (d >= 15 && d <= 19) {
+          hVal = 4.82; // Elevated spring tides (~55 days)
+        }
+        rawPreds.push({ t: `2027-${mm}-${dd} 12:00`, v: hVal.toFixed(3), type: 'H' });
+      }
+    }
+    const hiLo = parseNoaaHiLoPredictions(rawPreds, 60);
+    const model = buildAnnualCalendarModel({
+      year: 2027,
+      location: cb,
+      hiLoEvents: hiLo,
+      challenger: null,
+      now: new Date('2027-01-01T12:00:00Z'),
+    });
+
+    // Oct 1-4: Perigean Spring King Tide (orange) — trailing Sep 27 Perigee + Sep 29 New Moon
+    for (const d of [1, 2, 3, 4]) {
+      const key = `2027-10-${String(d).padStart(2, '0')}`;
+      expect(model.daysByKey[key].badgeLevel, `${key} should be king_tide`).toBe('king_tide');
+      expect(model.daysByKey[key].isKingTide).toBe(true);
+    }
+
+    // Oct 5, 14-22, and 26-31: Expected Higher & Lower Water Events (blue)
+    // (Note Oct 25 Perigee & Oct 29 New Moon are 4.3 days apart > 72h, so Oct 26-31 is Higher & Lower Water, NOT King Tide!)
+    for (const d of [5, 14, 15, 16, 17, 18, 19, 20, 21, 22, 26, 27, 28, 29, 30, 31]) {
+      const key = `2027-10-${String(d).padStart(2, '0')}`;
+      expect(model.daysByKey[key].badgeLevel, `${key} should be higher_lower`).toBe('higher_lower');
+      expect(model.daysByKey[key].isHigherLowerWater).toBe(true);
+    }
+
+    // Oct 6-13 and Oct 23-25: Normal tidal range
+    for (const d of [6, 7, 8, 9, 10, 11, 12, 13, 23, 24, 25]) {
+      const key = `2027-10-${String(d).padStart(2, '0')}`;
+      expect(model.daysByKey[key].badgeLevel, `${key} should be normal`).toBe('normal');
+    }
+  });
 });

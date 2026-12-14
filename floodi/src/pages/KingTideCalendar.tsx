@@ -34,6 +34,7 @@ const BADGE_LABELS: Record<CalendarDayModel['badgeLevel'], string> = {
   minor: 'Minor Flood',
   watch: 'Flood Watch',
   king_tide: 'King Tide',
+  higher_lower: 'Higher & Lower Water',
   normal: 'Normal Tide',
 };
 
@@ -44,6 +45,7 @@ const SHORT_CELL_TAG: Record<CalendarDayModel['badgeLevel'], string> = {
   minor: 'Flood',
   watch: 'Watch',
   king_tide: 'King',
+  higher_lower: 'Hi/Lo',
   normal: '',
 };
 
@@ -90,13 +92,15 @@ function formatDuration(mins: number): string {
 }
 
 function getMoonCellGlyph(day: CalendarDayModel): string {
-  const hasFull = day.moon.events.some(e => e.type === 'full_moon');
-  const hasNew = day.moon.events.some(e => e.type === 'new_moon');
+  const fullEv = day.moon.events.find(e => e.type === 'full_moon');
+  const newEv = day.moon.events.find(e => e.type === 'new_moon');
   const hasPerigee = day.moon.events.some(e => e.type === 'perigee');
-  if (hasFull && hasPerigee) return '🌕✦';
-  if (hasNew && hasPerigee) return '🌑✦';
-  if (hasFull) return '🌕';
-  if (hasNew) return '🌑';
+  if (fullEv?.isSupermoon) return '🌕✶';
+  if (newEv?.isSupermoon) return '🌑✶';
+  if (fullEv && hasPerigee) return '🌕✦';
+  if (newEv && hasPerigee) return '🌑✦';
+  if (fullEv) return '🌕';
+  if (newEv) return '🌑';
   if (hasPerigee) return '✦';
   return '';
 }
@@ -108,9 +112,13 @@ function daysUntilDateKey(targetKey: string, todayKey: string): number {
   return Math.round((t2 - t1) / 86_400_000);
 }
 
-function severityPillClass(sev: CalendarFloodSeverity, isKing: boolean): CalendarDayModel['badgeLevel'] {
+function severityPillClass(
+  sev: CalendarFloodSeverity,
+  kind: KingTideWindow['kind'] = 'king_tide'
+): CalendarDayModel['badgeLevel'] {
   if (sev !== 'none') return sev;
-  return isKing ? 'king_tide' : 'normal';
+  if (kind === 'higher_lower') return 'higher_lower';
+  return 'king_tide';
 }
 
 export interface KingTideCalendarProps {
@@ -131,6 +139,7 @@ export const KingTideCalendar: React.FC<KingTideCalendarProps> = ({ now }) => {
   const [activeMonth, setActiveMonth] = useState<number>(currentMonth);
   const [selectedDateKey, setSelectedDateKey] = useState<string>(todayKey);
   const [viewMode, setViewMode] = useState<'month' | 'year'>('month');
+  const [listFilter, setListFilter] = useState<'king' | 'all'>('king');
 
   const { model, loading, error, retry } = useAnnualTideCalendar(location.id, selectedYear, now);
 
@@ -259,7 +268,7 @@ export const KingTideCalendar: React.FC<KingTideCalendarProps> = ({ now }) => {
                     ? `Next King Tide · In ${daysUntilNext} ${daysUntilNext === 1 ? 'day' : 'days'}`
                     : `Upcoming ${selectedYear} King Tide`}
                 </span>
-                <span className={`ktc-pill ${severityPillClass(nextWin.highestSeverity, true)}`}>
+                <span className={`ktc-pill ${severityPillClass(nextWin.highestSeverity, nextWin.kind)}`}>
                   {nextWin.highestSeverity !== 'none'
                     ? `Forecast: ${BADGE_LABELS[nextWin.highestSeverity]}`
                     : 'Astronomical King Tide'}
@@ -372,16 +381,19 @@ export const KingTideCalendar: React.FC<KingTideCalendarProps> = ({ now }) => {
 
                 <div className="ktc-legend" aria-label="Calendar legend">
                   <span className="ktc-legend-item">
-                    <span className="ktc-dot minor" /> Minor+ Flood
+                    <span className="ktc-dot minor" /> Flood Forecast
                   </span>
                   <span className="ktc-legend-item">
-                    <span className="ktc-dot watch" /> Flood Watch
+                    <span className="ktc-dot watch" /> Watch
                   </span>
                   <span className="ktc-legend-item">
-                    <span className="ktc-dot king" /> King Tide (≥{model.kingTideThresholdFt.toFixed(1)} ft astro)
+                    <span className="ktc-dot king" /> King Tide (Perigean Spring ≥{model.kingTideThresholdFt.toFixed(1)} ft)
+                  </span>
+                  <span className="ktc-legend-item">
+                    <span className="ktc-dot higher-lower" /> Higher &amp; Lower Water (≥{model.higherLowerThresholdFt.toFixed(1)} ft)
                   </span>
                   <span className="ktc-legend-item">🌕 Full / 🌑 New</span>
-                  <span className="ktc-legend-item">✦ Perigee</span>
+                  <span className="ktc-legend-item">✦ Perigee / ✶ Supermoon</span>
                 </div>
 
                 <div className="ktc-weekdays" aria-hidden="true">
@@ -522,17 +534,20 @@ export const KingTideCalendar: React.FC<KingTideCalendarProps> = ({ now }) => {
                     <div className="ktc-guidance">
                       {selectedDay.isKingTide ? (
                         <>
-                          <strong>King Tide Planning Window:</strong> Astronomical high tide reaches{' '}
-                          <strong>{selectedDay.maxAstroHighFt?.toFixed(2)} ft MLLW</strong>. Even modest onshore winds
-                          (+0.5 ft surge) can trigger sunny-day street flooding on low-lying soundside roads. Check back
-                          within 4 days for high-resolution storm-surge guidance.
+                          <strong>King Tide (Perigean Spring Tide):</strong> Astronomical high tide reaches{' '}
+                          <strong>{selectedDay.maxAstroHighFt?.toFixed(2)} ft MLLW</strong> during a Lunar Perigee +
+                          New/Full Moon alignment. Even modest onshore winds (+0.4–0.5 ft surge) can trigger sunny-day
+                          street flooding on low-lying soundside roads.
                         </>
-                      ) : selectedDay.seasonalRisk === 'elevated' ? (
+                      ) : selectedDay.seasonalRisk === 'higher_lower' ? (
                         <>
-                          <strong>Elevated High Tide:</strong> Astronomical high tide reaches{' '}
-                          <strong>{selectedDay.maxAstroHighFt?.toFixed(2)} ft MLLW</strong>. Flooding is unlikely in
-                          calm weather, though a strong coastal wind event could push water near the{' '}
-                          {model.minorThresholdFt.toFixed(1)} ft minor threshold.
+                          <strong>Expected Higher &amp; Lower Water Event:</strong> Astronomical high tide reaches{' '}
+                          <strong>{selectedDay.maxAstroHighFt?.toFixed(2)} ft MLLW</strong>
+                          {selectedDay.minAstroLowFt !== null
+                            ? ` (low tide down to ${selectedDay.minAstroLowFt.toFixed(2)} ft)`
+                            : ''}
+                          . Elevated spring or seasonal tides can push water near the {model.minorThresholdFt.toFixed(1)}{' '}
+                          ft threshold if onshore winds develop, and cause unusually low tides for docks and boating.
                         </>
                       ) : (
                         <>
@@ -549,13 +564,18 @@ export const KingTideCalendar: React.FC<KingTideCalendarProps> = ({ now }) => {
                     </div>
                   )}
 
-                  {selectedDay.highTides.length > 0 && (
+                  {(selectedDay.highTides.length > 0 || selectedDay.lowTides.length > 0) && (
                     <div>
-                      <span className="ktc-eyebrow">Astronomical High Tides ({location.name})</span>
+                      <span className="ktc-eyebrow">Astronomical Tides ({location.name})</span>
                       <div className="ktc-tides-row">
                         {selectedDay.highTides.map(ht => (
                           <span key={ht.tIso} className="ktc-tide-chip">
-                            {formatEtTime(ht.tIso)} ET · {ht.heightFt.toFixed(2)} ft
+                            High · {formatEtTime(ht.tIso)} ET · {ht.heightFt.toFixed(2)} ft
+                          </span>
+                        ))}
+                        {selectedDay.lowTides.map(lt => (
+                          <span key={lt.tIso} className="ktc-tide-chip is-low">
+                            Low · {formatEtTime(lt.tIso)} ET · {lt.heightFt.toFixed(2)} ft
                           </span>
                         ))}
                       </div>
@@ -585,20 +605,45 @@ export const KingTideCalendar: React.FC<KingTideCalendarProps> = ({ now }) => {
               )}
             </>
           ) : (
-            /* Annual King Tide Windows List (Sunny Day Flooding-style year planner) */
+            /* Annual King Tide & Higher/Lower Water Windows List (Sunny Day Flooding-style year planner) */
             <section aria-label={`${selectedYear} King Tide windows`}>
-              {model.kingTideWindows.length === 0 ? (
+              <div className="ktc-list-filter" role="group" aria-label="Filter annual events">
+                <button
+                  type="button"
+                  className={`ktc-filter-chip ${listFilter === 'king' ? 'is-active' : ''}`}
+                  aria-pressed={listFilter === 'king'}
+                  onClick={() => setListFilter('king')}
+                >
+                  King Tides ({model.kingTideWindows.length})
+                </button>
+                <button
+                  type="button"
+                  className={`ktc-filter-chip ${listFilter === 'all' ? 'is-active' : ''}`}
+                  aria-pressed={listFilter === 'all'}
+                  onClick={() => setListFilter('all')}
+                >
+                  All Higher &amp; Lower Water ({model.allHighWaterWindows.length})
+                </button>
+              </div>
+
+              {(listFilter === 'king' ? model.kingTideWindows : model.allHighWaterWindows).length === 0 ? (
                 <div className="ktc-card">
                   <p className="ktc-status-note">
                     {loading
                       ? `Calculating ${selectedYear} King Tide windows…`
-                      : `No King Tide windows available for ${selectedYear}.`}
+                      : `No events available for ${selectedYear}.`}
                   </p>
                 </div>
               ) : (
                 <ul className="ktc-window-list" data-testid="annual-king-tide-list">
-                  {model.kingTideWindows.map(win => {
-                    const pillCls = severityPillClass(win.highestSeverity, true);
+                  {(listFilter === 'king' ? model.kingTideWindows : model.allHighWaterWindows).map(win => {
+                    const pillCls = severityPillClass(win.highestSeverity, win.kind);
+                    const pillText =
+                      win.highestSeverity !== 'none'
+                        ? `Forecast: ${BADGE_LABELS[win.highestSeverity]}`
+                        : win.kind === 'higher_lower'
+                        ? 'Higher & Lower Water'
+                        : 'King Tide Window';
                     return (
                       <li
                         key={win.id}
@@ -614,11 +659,7 @@ export const KingTideCalendar: React.FC<KingTideCalendarProps> = ({ now }) => {
                           <span className="ktc-window-dates">
                             {formatShortRange(win.startDateKey, win.endDateKey)}
                           </span>
-                          <span className={`ktc-pill ${pillCls}`}>
-                            {win.highestSeverity !== 'none'
-                              ? `Forecast: ${BADGE_LABELS[win.highestSeverity]}`
-                              : 'King Tide Window'}
-                          </span>
+                          <span className={`ktc-pill ${pillCls}`}>{pillText}</span>
                         </div>
 
                         <div className="ktc-window-sub">

@@ -250,16 +250,15 @@ const PHASE_DEFS: Array<{ offset: 0 | 0.25 | 0.5 | 0.75; type: LunarPhaseEventTy
 
 /**
  * Computes all lunar phase events (New, First Qtr, Full, Last Qtr) and Lunar Perigees/Apogees
- * occurring in the given calendar year (using America/New_York ET calendar dates), plus a small
- * ±5-day buffer for detecting cross-year perigean alignments cleanly.
+ * with a ±10-day cross-year buffer so perigean spring windows spanning Jan 1 / Dec 31 stay exact.
  */
-export function getAnnualLunarEvents(year: number): LunarEvent[] {
+export function getLunarEventsWithBuffer(year: number): LunarEvent[] {
   if (!Number.isInteger(year) || year < 1950 || year > 2100) {
     return [];
   }
 
-  const startBufMs = Date.UTC(year - 1, 11, 20);
-  const endBufMs = Date.UTC(year + 1, 0, 12);
+  const startBufMs = Date.UTC(year - 1, 11, 18);
+  const endBufMs = Date.UTC(year + 1, 0, 14);
   const kStartPhase = Math.floor((year - 2000) * 12.3685) - 2;
   const kEndPhase = kStartPhase + 16;
 
@@ -316,21 +315,26 @@ export function getAnnualLunarEvents(year: number): LunarEvent[] {
     }
   }
 
-  // 3. Flag Supermoons (New or Full Moon within 36 hours of Lunar Perigee)
+  // 3. Flag Supermoons (New or Full Moon within 24 hours of Lunar Perigee — matching NC King Tides starbursts)
   for (const ev of rawEvents) {
     if (ev.type === 'full_moon' || ev.type === 'new_moon') {
-      const nearPeri = perigees.some(p => Math.abs(p.atMs - ev.atMs) <= 36 * 3600_000);
+      const nearPeri = perigees.some(p => Math.abs(p.atMs - ev.atMs) <= 24 * 3600_000);
       if (nearPeri) {
         ev.isSupermoon = true;
       }
     }
   }
 
-  // 4. Filter to exact ET calendar year and sort chronologically
+  return rawEvents.sort((a, b) => a.atMs - b.atMs);
+}
+
+/**
+ * Computes all lunar phase events (New, First Qtr, Full, Last Qtr) and Lunar Perigees/Apogees
+ * occurring in the given calendar year (using America/New_York ET calendar dates).
+ */
+export function getAnnualLunarEvents(year: number): LunarEvent[] {
   const yearPrefix = `${year}-`;
-  return rawEvents
-    .filter(ev => ev.dateKey.startsWith(yearPrefix))
-    .sort((a, b) => a.atMs - b.atMs);
+  return getLunarEventsWithBuffer(year).filter(ev => ev.dateKey.startsWith(yearPrefix));
 }
 
 /** Computes approximate lunar illumination & phase name for a given noon-ET timestamp. */
@@ -396,11 +400,13 @@ export function getMoonPhaseForDate(dateKey: string, yearEvents: LunarEvent[]): 
     if (diffH <= 120 && (nearestPerigeeHours === null || diffH < nearestPerigeeHours)) {
       nearestPerigeeHours = Math.round(diffH);
     }
-    // Check if this perigee aligns within 72h of a New or Full Moon (perigean spring tide)
+    // Check if this perigee aligns within 72h (3 days) of a New or Full Moon (perigean spring / King Tide).
+    // Spring tide peaks trail syzygy by 1–5 days, so the King Tide window spans -3d before to +6.5d after the alignment.
     const pairedSyzygy = syzygies.find(s => Math.abs(s.atMs - peri.atMs) <= 72 * 3600_000);
     if (pairedSyzygy) {
-      const centerMs = (peri.atMs + pairedSyzygy.atMs) / 2;
-      if (Math.abs(noonMs - centerMs) <= 3.5 * MS_PER_DAY) {
+      const minT = Math.min(peri.atMs, pairedSyzygy.atMs);
+      const maxT = Math.max(peri.atMs, pairedSyzygy.atMs);
+      if (noonMs >= minT - 3 * MS_PER_DAY && noonMs <= maxT + 6.5 * MS_PER_DAY) {
         isPerigeanSpringWindow = true;
       }
     }
