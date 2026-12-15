@@ -7,7 +7,7 @@ import {
 } from '../../../functions/src/forecast/jobs';
 import { FORECAST_TIDE_DAYS, SITE, weatherForecast } from '../../../functions/src/forecast/sources';
 import { fetchFimanData } from '../../../functions/src/etl/fiman';
-import { fetchNoaaPredictions } from '../../../functions/src/etl/noaa';
+import { fetchNoaaObserved, fetchNoaaPredictions } from '../../../functions/src/etl/noaa';
 import { runTimesFmChallenger, ChallengerOutlookDocument } from '../../../functions/src/forecast/challenger';
 import { runOperationalAlertsForForecast } from '../../../functions/src/citizenAlerts/operationalAlerts';
 
@@ -58,7 +58,10 @@ vi.mock('../../../functions/src/forecast/sources', async () => ({
   weatherForecast: vi.fn(),
 }));
 vi.mock('../../../functions/src/etl/fiman', () => ({ fetchFimanData: vi.fn() }));
-vi.mock('../../../functions/src/etl/noaa', () => ({ fetchNoaaPredictions: vi.fn() }));
+vi.mock('../../../functions/src/etl/noaa', () => ({
+  fetchNoaaObserved: vi.fn(),
+  fetchNoaaPredictions: vi.fn(),
+}));
 vi.mock('../../../functions/src/forecast/challenger', () => ({ runTimesFmChallenger: vi.fn() }));
 vi.mock('../../../functions/src/citizenAlerts/operationalAlerts', () => ({
   runOperationalAlertsForForecast: vi.fn().mockResolvedValue({ activeCount: 1, notificationsEmitted: 0 }),
@@ -155,6 +158,14 @@ beforeEach(() => {
 
   vi.mocked(fetchFimanData).mockImplementation(async () => ({ waterLevels: measuredRecord(), imagery: {} }));
   vi.mocked(fetchNoaaPredictions).mockImplementation(async () => waterRecord());
+  vi.mocked(fetchNoaaObserved).mockImplementation(async () =>
+    Object.fromEntries(
+      Array.from({ length: 7 }, (_, i) => [
+        new Date(Date.now() - 6 * HOUR + i * HOUR).toISOString(),
+        4.6 + 0.1 * i,
+      ])
+    )
+  );
   vi.mocked(weatherForecast).mockImplementation(async () => issuedWeather());
   vi.mocked(runTimesFmChallenger).mockImplementation(async opts => {
     const doc = buildOperationalFixture(opts.issuedAt);
@@ -188,6 +199,7 @@ describe('standalone Operational Forecast & Alerts 2.0 jobs (decoupled from lega
     expect(callArg.thresholdFt).toBe(5.6);
     expect(callArg.extendFullTideHorizon).toBe(true);
     expect(callArg.forecastWeather?.length).toBeGreaterThan(100);
+    expect(callArg.upstreamOceanResidual?.length).toBeGreaterThanOrEqual(4);
 
     expect(runOperationalAlertsForForecast).toHaveBeenCalledTimes(1);
     expect(backend.records.get('operationalHealth/generateFloodOutlook_carolina-beach')).toMatchObject({
@@ -203,6 +215,18 @@ describe('standalone Operational Forecast & Alerts 2.0 jobs (decoupled from lega
     expect(runTimesFmChallenger).toHaveBeenCalledTimes(1);
     expect(backend.records.get('operationalHealth/generateFloodOutlook_carolina-beach')).toMatchObject({
       status: 'partial',
+    });
+  });
+
+  it('gracefully falls back to empty upstreamOceanResidual when NOAA observed water levels fail', async () => {
+    vi.mocked(fetchNoaaObserved).mockRejectedValueOnce(new Error('NOAA 8658163 timeout'));
+    await runForecast();
+    expect(runTimesFmChallenger).toHaveBeenCalledTimes(1);
+    const callArg = vi.mocked(runTimesFmChallenger).mock.calls[0][0];
+    expect(callArg.upstreamOceanResidual).toEqual([]);
+    expect(backend.logs.some(l => l.details?.event === 'upstream_noaa_obs_failed')).toBe(true);
+    expect(backend.records.get('operationalHealth/generateFloodOutlook_carolina-beach')).toMatchObject({
+      status: 'ok',
     });
   });
 
